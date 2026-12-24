@@ -8,6 +8,7 @@ type EditorSession = { state: EditorState; scroll: StateEffect<unknown> }
 
 const sessions = new Map<string, EditorSession>()
 const flushers = new Set<() => void>()
+const keepers = new Set<() => void>()
 
 const keyOf = (paneId: string, fileId: string) => `${paneId}:${fileId}`
 
@@ -29,6 +30,26 @@ export function keepEditorSession(paneId: string, fileId: string, session: Edito
 
 export function getEditorSession(paneId: string, fileId: string): EditorSession | undefined {
   return sessions.get(keyOf(paneId, fileId))
+}
+
+/** `keep` stores the session of the file on screen, for `moveEditorSessions`. */
+export function registerSessionKeeper(keep: () => void): () => void {
+  keepers.add(keep)
+  return () => {
+    keepers.delete(keep)
+  }
+}
+
+/** Files got another path: their editors go on with the same history and cursor. */
+export function moveEditorSessions(newId: (fileId: string) => string) {
+  for (const keep of [...keepers]) keep()
+  for (const [key, session] of [...sessions]) {
+    const pane = key.slice(0, key.indexOf(':'))
+    const fileId = key.slice(pane.length + 1)
+    if (newId(fileId) === fileId) continue
+    sessions.delete(key)
+    sessions.set(keyOf(pane, newId(fileId)), session)
+  }
 }
 
 export function dropEditorSessions(fileId: string) {

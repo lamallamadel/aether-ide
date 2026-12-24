@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
     ipcRenderer.invoke('aether:write-file-relative', rootPath, relativePath, content),
   readTextRelative: (rootPath, relativePath) =>
     ipcRenderer.invoke('aether:read-text-relative', rootPath, relativePath),
+  changeEntry: (request) => ipcRenderer.invoke('aether:change-entry', request),
   runNpmScript: (rootPath, script) => ipcRenderer.invoke('aether:run-npm-script', rootPath, script),
   onTerminalStream: (handler) => {
     const fn = (_event, data) => handler(data)

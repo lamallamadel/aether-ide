@@ -43,6 +43,10 @@ export interface WslBridge {
   getHomePath: (distro: string) => Promise<string>
 }
 
+export type EntryChange =
+  | { ok: true }
+  | { ok: false; reason: 'exists' | 'missing' | 'noTrash' | 'failed'; error: string }
+
 /** Pont preload Electron (voir `electron/preload.mjs`). */
 export interface AetherDesktopBridge {
   kind: 'electron'
@@ -52,6 +56,15 @@ export interface AetherDesktopBridge {
   loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
+  /** Creates, renames or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
+  changeEntry?: (request: {
+    op: 'createFolder' | 'rename' | 'delete'
+    root: string
+    path: string
+    to?: string
+    permanent?: boolean
+    distro?: string
+  }) => Promise<EntryChange>
   runNpmScript: (rootPath: string, script: string) => Promise<{ ok?: boolean; message?: string }>
   onTerminalStream: (handler: (data: { text: string; stream?: string; code?: number }) => void) => () => void
   pty?: PtyBridge

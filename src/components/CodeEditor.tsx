@@ -16,7 +16,7 @@ import { showMinimap } from '@replit/codemirror-minimap'
 import type { EditorMetrics } from './EditorPositionBar'
 import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
-import { flushPendingEdits, getEditorSession, keepEditorSession, registerPendingEdits } from '../state/editorSessions'
+import { flushPendingEdits, getEditorSession, keepEditorSession, registerPendingEdits, registerSessionKeeper } from '../state/editorSessions'
 import { aetherServerFeatures, formatDocument, goToDefinition } from './aetherServerFeatures'
 import { offsetAt, smallestChange } from './textChanges'
 import { useShallow } from 'zustand/react/shallow'
@@ -426,6 +426,7 @@ export function CodeEditor(props: {
     viewRef.current = view
     const epoch = useEditorStore.getState().workspaceEpoch
     const unregister = registerPendingEdits(flush)
+    const unregisterKeeper = registerSessionKeeper(leaveFile)
 
     const runner = (cmd: EditorCommand): boolean => {
       try {
@@ -456,6 +457,7 @@ export function CodeEditor(props: {
       else if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
       debounceRef.current = null
       unregister()
+      unregisterKeeper()
       view.dom.removeEventListener('focusin', onFocusIn)
       window.clearTimeout(tid)
       useEditorStore.getState().setEditorCommandRunner(paneId, null)

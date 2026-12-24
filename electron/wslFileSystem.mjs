@@ -25,7 +25,7 @@ function isPathInsideRoot(root, target) {
 
 function resolveSafe(uncRoot, relativePosix) {
   const rel = String(relativePosix).replace(/\\/g, '/')
-  if (!rel || rel.includes('..')) throw new Error('Invalid path')
+  if (!rel || rel.split('/').includes('..')) throw new Error('Invalid path')
   const full = path.join(uncRoot, ...rel.split('/').filter(Boolean))
   const resolved = path.resolve(full)
   if (!isPathInsideRoot(path.resolve(uncRoot), resolved)) throw new Error('Path outside workspace')
