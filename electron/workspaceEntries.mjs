@@ -27,7 +27,7 @@ const failure = (reason, error) => ({ ok: false, reason, error })
 const exists = (file) => failure('exists', `"${path.basename(file)}" already exists.`)
 
 /**
- * @param {{ op: 'createFolder' | 'createFile' | 'rename' | 'delete', root: string, path: string, to?: string,
+ * @param {{ op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete', root: string, path: string, to?: string,
  *   permanent?: boolean, distro?: string, linuxRoot?: string }} request
  * @param {{ trash: (file: string) => Promise<void>, wslCommand?: string }} system
  * @returns {Promise<{ ok: true } | { ok: false, reason: 'exists' | 'missing' | 'noTrash' | 'failed', error: string }>}
@@ -63,6 +63,14 @@ export async function changeEntry(request, { trash, wslCommand = 'wsl.exe' }) {
       return { ok: true }
     }
 
+    if (request.op === 'copy') {
+      const inLinux = (file) => path.posix.join(request.linuxRoot, ...path.relative(request.root, file).split(path.sep))
+      return await copyTo(resolveEntry(request.root, request.to), request.to, full, (from, to) =>
+        // Through the UNC path, Windows does not see Linux links as links.
+        request.distro ? run(wslCommand, ['-d', request.distro, '--exec', 'cp', '-aT', '--', inLinux(from), inLinux(to)], { windowsHide: true }) : copyAll(from, to)
+      )
+    }
+
     if (request.op === 'delete') {
       if (!request.permanent) {
         try {
@@ -85,29 +93,35 @@ export async function changeEntry(request, { trash, wslCommand = 'wsl.exe' }) {
   }
 }
 
+const copyAll = (from, to) => fs.cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true })
+
+/** Copies `source` to `target`, which must not exist, and returns what the explorer shows of it. */
+async function copyTo(target, id, source, copy) {
+  if (await statOrNull(target)) return exists(target)
+  if (`${await fs.realpath(path.dirname(target))}${path.sep}`.startsWith(source + path.sep)) {
+    return failure('failed', 'A folder cannot be copied into itself.')
+  }
+  // Under another name until all is there: a copy that fails leaves nothing behind.
+  const staged = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${Date.now()}.copy`)
+  try {
+    await copy(source, staged)
+    if (await statOrNull(target)) return exists(target)
+    await fs.rename(staged, target)
+  } finally {
+    await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined)
+  }
+  return { ok: true, ...(await readWorkspaceEntry(target, id)) }
+}
+
 /**
  * Copies a file or a folder of this computer into the folder `folder` ('' for the open folder).
  * @param {{ root: string, folder: string, source: string }} request
  */
 export async function importEntry({ root, folder, source }) {
-  let staged = null
   try {
     const id = folder ? `${folder}/${path.basename(source)}` : path.basename(source)
-    const target = resolveEntry(root, id)
-    if (await statOrNull(target)) return exists(target)
-    const real = await fs.realpath(source)
-    if (`${await fs.realpath(path.dirname(target))}${path.sep}`.startsWith(real + path.sep)) {
-      return failure('failed', 'A folder cannot be copied into itself.')
-    }
-    // Under another name until all is there: a copy that fails leaves nothing behind.
-    staged = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${Date.now()}.copy`)
-    await fs.cp(real, staged, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true })
-    if (await statOrNull(target)) return exists(target)
-    await fs.rename(staged, target)
-    return { ok: true, ...(await readWorkspaceEntry(target, id)) }
+    return await copyTo(resolveEntry(root, id), id, await fs.realpath(source), copyAll)
   } catch (err) {
     return failure('failed', err.message)
-  } finally {
-    if (staged) await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined)
   }
 }

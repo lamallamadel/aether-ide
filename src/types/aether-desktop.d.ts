@@ -44,7 +44,7 @@ export interface WslBridge {
 }
 
 export type EntryChange =
-  | { ok: true }
+  | { ok: true; node?: FileNode; truncated?: boolean }
   | { ok: false; reason: 'exists' | 'missing' | 'noTrash' | 'failed'; error: string }
 
 /** Pont preload Electron (voir `electron/preload.mjs`). */
@@ -58,7 +58,7 @@ export interface AetherDesktopBridge {
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
   /** Creates, renames, moves or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
   changeEntry?: (request: {
-    op: 'createFolder' | 'createFile' | 'rename' | 'delete'
+    op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete'
     root: string
     path: string
     to?: string

@@ -21,7 +21,7 @@ beforeEach(() => {
   confirm.mockReset().mockReturnValue(true)
   vi.stubGlobal('confirm', confirm)
   window.aetherDesktop = { kind: 'electron', platform: 'linux', changeEntry, writeFileRelative: async () => undefined } as unknown as typeof window.aetherDesktop
-  useExplorerUi.setState({ editing: null, menu: null })
+  useExplorerUi.setState({ editing: null, menu: null, selected: new Set(), anchor: null, clipboard: { ids: [], cut: false }, dragged: [] })
   useRunStore.setState({ configurations: [] })
   useEditorStore.setState({
     files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [folder('src', [file('src/a.aether', 'one'), file('src/b.ts', 'two')]), file('src2.md')] }],
@@ -156,7 +156,7 @@ it('chooses with the mouse, and an entry inside another moves only once', async 
   expect(store().activeFileId).toBe('src/a.aether')
   fireEvent.click(row('src'), { ctrlKey: true })
   fireEvent.contextMenu(row('src'))
-  expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New File…', 'New Folder…', 'Cut 2 itemsCtrl+X', 'Delete 2 itemsDel'])
+  expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New File…', 'New Folder…', 'Cut 2 itemsCtrl+X', 'Copy 2 itemsCtrl+C', 'Delete 2 itemsDel'])
 })
 
 it('opens, closes and leaves folders with the arrows', async () => {
@@ -183,9 +183,32 @@ it('corrects the imports of other files, and saves only those that had no unsave
   expect(write).toHaveBeenCalledExactlyOnceWith('/w', 'main.aether', 'import lib.util\n')
   expect(store().getFileContent('typed.aether')).toBe('import lib.util\n// typed')
   expect(store().unsavedFiles).toEqual({ 'typed.aether': 'import util\n' })
-  expect(store().announcement).toBe('Imports updated in 2 files. Not saved yet: typed.aether')
+  expect(store().announcement).toBe('Paths updated in 2 files. Not saved yet: typed.aether.')
   expect(await store().renameEntry('lib/util.aether', 'tools.aether')).toBeNull()
   expect(store().getFileContent('main.aether')).toBe('import lib.tools\n')
+})
+
+it('copies next to the original or elsewhere, and corrects the copy', async () => {
+  const write = vi.fn(async () => undefined)
+  window.aetherDesktop!.writeFileRelative = write
+  changeEntry.mockImplementation(async ({ path, to }) =>
+    to === 'a_copy.aether' ? { ok: false, reason: 'exists', error: '' } : { ok: true, node: { ...store().findNode(path)!, id: to, name: to.split('/').pop(), parentId: to.includes('/') ? 'lib' : 'root' } }
+  )
+  useEditorStore.setState({
+    files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [folder('lib', []), file('a.aether', 'import b\n'), file('b.aether', '')] }],
+    unsavedFiles: {}, openFiles: [], activeFileId: null,
+  })
+  render(<Sidebar />)
+  row('a.aether').focus()
+  await userEvent.keyboard('{Control>}cv{/Control}')
+  // The disk holds an a_copy.aether that the explorer does not show.
+  await waitFor(() => expect(selected()).toEqual(['a_copy2.aether']))
+  expect(write).not.toHaveBeenCalled()
+  row('lib').focus()
+  await userEvent.keyboard('{Control>}v{/Control}')
+  await waitFor(() => expect(selected()).toEqual(['lib/a.aether']))
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith('/w', 'lib/a.aether', 'import "../b.aether"\n'))
+  expect(store().getFileContent('a.aether')).toBe('import b\n')
 })
 
 it('copies what another program drops', async () => {

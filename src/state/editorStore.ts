@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
-import { countFiles, filesOf, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
-import { importUpdates, type Move } from '../domain/imports'
+import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
+import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
 import { clearEditorSessions, dropEditorSessions, flushPendingEdits, moveEditorSessions } from './editorSessions'
 import { changeEntry, type EntryPlace } from '../services/fileSystem/workspaceEntries'
@@ -232,6 +232,8 @@ export interface EditorState {
   renameEntry: (id: string, name: string) => Promise<string | null>
   /** Moves what it can, says what it could not, and returns what moved. */
   moveEntries: (ids: string[], folderId: string) => Promise<Move[]>
+  /** Like `moveEntries`; a name that is taken gets `_copy`. */
+  copyEntries: (ids: string[], folderId: string) => Promise<Move[]>
   /** Copies what another program dropped; returns the new entries. */
   importEntries: (folderId: string, dropped: ReturnType<typeof readDrop>) => Promise<string[]>
   /** Asks first. */
@@ -587,14 +589,15 @@ async function relocate(get: Get, set: Set, id: string, to: string): Promise<str
 }
 
 /**
- * Corrects the imports that `moves` broke. A file without unsaved changes is saved;
+ * Corrects the imports and paths that `moves` broke, or those of the copies. A file without unsaved changes is saved;
  * in the others, the new text waits with the rest. Returns what to tell the user.
  */
-async function updateImports(get: Get, moves: Move[]): Promise<string | null> {
+async function updateReferences(get: Get, moves: Move[], copied = false): Promise<string | null> {
   if (moves.length === 0) return null
-  const files = get().files.flatMap(filesOf)
-  const updates = importUpdates(files.map(({ id, content, unavailable }) => ({ id, content: unavailable ? '' : (content ?? '') })), moves)
-  if (updates.length === 0) return null
+  const entries = allNodes(get().files)
+    .filter((n) => n.id !== 'root')
+    .map(({ id, type, content, unavailable }) => ({ id, folder: type === 'folder', content: unavailable ? '' : (content ?? '') }))
+  const { updates, broken } = (copied ? updatesAfterCopy : updatesAfterMove)(entries, moves)
   const epoch = get().workspaceEpoch
   const toSave = updates.filter(({ id }) => get().unsavedFiles[id] === undefined)
   for (const { id, content } of updates) get().setFileContent(id, content)
@@ -603,8 +606,12 @@ async function updateImports(get: Get, moves: Move[]): Promise<string | null> {
     await get().saveFileToDisk(id)
   }
   const unsaved = updates.filter(({ id }) => get().unsavedFiles[id] !== undefined).map(({ id }) => id)
-  const count = `Imports updated in ${updates.length} file${updates.length === 1 ? '' : 's'}.`
-  return unsaved.length > 0 ? `${count} Not saved yet: ${unsaved.join(', ')}` : count
+  const notes = [
+    updates.length > 0 && `Paths updated in ${updates.length} file${updates.length === 1 ? '' : 's'}.`,
+    unsaved.length > 0 && `Not saved yet: ${unsaved.join(', ')}.`,
+    broken.length > 0 && `To correct by hand: ${broken.join(', ')}.`,
+  ].filter(Boolean)
+  return notes.join(' ') || null
 }
 
 const TOO_MANY_FILES = 'This folder is too large: some files are missing here and in the search.'
@@ -1283,7 +1290,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const to = id.slice(0, id.lastIndexOf('/') + 1) + checked.name
     const error = await relocate(get, set, id, to)
     if (error || to === id) return error
-    const note = await updateImports(get, [{ from: id, to }])
+    const note = await updateReferences(get, [{ from: id, to }])
     if (note) get().announce(note, 6000)
     return null
   },
@@ -1304,10 +1311,56 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (error) notes.push(error)
       else moved.push({ from, to })
     }
-    const note = await updateImports(get, moved)
+    const note = await updateReferences(get, moved)
     if (note) notes.push(note)
     if (notes.length > 0) get().announce(notes.join(' '), 6000)
     return moved
+  },
+
+  copyEntries: async (ids, folderId) => {
+    flushPendingEdits()
+    const { workspaceEpoch } = get()
+    const place = placeOf(get())
+    if (!place) {
+      get().announce(NO_FOLDER)
+      return []
+    }
+    const copies: Move[] = []
+    const notes: string[] = []
+    const unsaved: string[] = []
+    for (const from of outermost(ids)) {
+      const node = findNode(get().files, from)
+      if (!node) continue
+      let to = from
+      let result: Awaited<ReturnType<typeof changeEntry>>
+      let count = 0
+      do {
+        to = pathIn(folderId, copyName(node.name, node.type === 'folder', count++))
+        // The disk may hold more than the explorer shows.
+        result = findNode(get().files, to)
+          ? { ok: false, reason: 'exists', error: `"${to}" already exists.` }
+          : await changeEntry(place, { op: 'copy', path: from, to })
+        if (get().workspaceEpoch !== workspaceEpoch) return []
+      } while (!result.ok && result.reason === 'exists' && count < 1000)
+      if (!result.ok) {
+        notes.push(result.error)
+        continue
+      }
+      const { node: copy, fileHandles } = result
+      if (!copy) continue
+      if (result.truncated) notes.push(`"${to}" holds too much to show everything.`)
+      copies.push({ from, to })
+      unsaved.push(...Object.keys(get().unsavedFiles).filter((f) => isInside(f, from)))
+      set((state) => {
+        const files = insertNode(state.files, folderId, copy)
+        return { files, fileHandles: { ...state.fileHandles, ...fileHandles }, workspaceHasWindToml: treeHasWindToml(files) }
+      })
+    }
+    if (unsaved.length > 0) notes.push(`Copied without the unsaved changes of ${unsaved.join(', ')}.`)
+    const note = await updateReferences(get, copies, true)
+    if (note) notes.push(note)
+    if (notes.length > 0) get().announce(notes.join(' '), 6000)
+    return copies
   },
 
   importEntries: async (folderId, dropped) => {

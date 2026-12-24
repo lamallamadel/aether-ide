@@ -83,7 +83,7 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
   // On a file, what is dragged goes next to it.
   const dropId = node.type === 'folder' ? node.id : (node.parentId ?? 'root')
   const isSelected = useExplorerUi((s) => s.selected.has(node.id))
-  const isCut = useExplorerUi((s) => s.cut.includes(node.id))
+  const isCut = useExplorerUi((s) => s.clipboard.cut && s.clipboard.ids.includes(node.id))
   const isDropFolder = useExplorerUi((s) => s.dropFolder === node.id)
   const drag = {
     draggable: node.id !== 'root' && editing !== 'rename',

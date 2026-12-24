@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from 'react'
 import { useEditorStore } from '../../state/editorStore'
-import { cut, paste, removeEntries, select, selectRange, startRename, targetsOf, toggleSelected, useExplorerUi } from './explorerUi'
+import { forgetClipboard, paste, removeEntries, select, selectRange, startRename, take, targetsOf, toggleSelected } from './explorerUi'
 
 /** The keys of the explorer; `e.currentTarget` holds its rows. */
 export function onTreeKeyDown(e: KeyboardEvent<HTMLElement>) {
@@ -25,7 +25,7 @@ export function onTreeKeyDown(e: KeyboardEvent<HTMLElement>) {
   else if (e.key === 'End') go(rows.length - 1)
   else if (command) {
     const key = e.key.toLowerCase()
-    if (key === 'x') cut(id)
+    if (key === 'x' || key === 'c') take(id, key === 'x')
     else if (key === 'v') void paste(id)
     else if (key === 'a') select(rows.map((r) => r.dataset.entry!).filter((r) => r !== 'root'))
     else if (key === ' ') toggleSelected(id)
@@ -40,7 +40,7 @@ export function onTreeKeyDown(e: KeyboardEvent<HTMLElement>) {
   else if (e.key === 'F2') startRename(id)
   else if (e.key === 'Delete') void removeEntries(targetsOf(id))
   else if (e.key === 'Escape') {
-    useExplorerUi.setState({ cut: [] })
+    forgetClipboard()
     select([id])
   } else return
   e.preventDefault()

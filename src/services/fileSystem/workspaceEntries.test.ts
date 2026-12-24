@@ -96,3 +96,10 @@ it('copies what another program drops, without replacing anything', async () => 
   expect(await drop('', from).catch(() => 'failed')).toBe('failed')
   expect([...root.entries.keys()].sort()).toEqual(['other', 'src'])
 })
+
+it('copies inside the open folder', async () => {
+  expect(await changeEntry(at(), { op: 'copy', path: 'src', to: 'src_copy' })).toMatchObject({ ok: true, node: { id: 'src_copy' }, fileHandles: { 'src_copy/in/b.txt': { data: 'b' } } })
+  expect(await changeEntry(at(), { op: 'copy', path: 'src/a.txt', to: 'other' })).toMatchObject({ reason: 'exists' })
+  expect(await changeEntry(at(), { op: 'copy', path: 'src', to: 'src/in/src' })).toMatchObject({ ok: false, error: expect.stringContaining('itself') })
+  expect([...root.entries.keys()].sort()).toEqual(['other', 'src', 'src_copy'])
+})

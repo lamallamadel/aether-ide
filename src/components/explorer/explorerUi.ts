@@ -18,8 +18,8 @@ interface ExplorerUi {
   selected: ReadonlySet<string>
   /** Where a selection with Shift starts. */
   anchor: string | null
-  /** What Paste will move. */
-  cut: string[]
+  /** What Paste will copy, or move after Cut. */
+  clipboard: { ids: string[]; cut: boolean }
   dragged: string[]
   /** The folder that would receive what is dragged. */
   dropFolder: string | null
@@ -32,7 +32,7 @@ export const useExplorerUi = create<ExplorerUi>((set) => ({
   menu: null,
   selected: new Set(),
   anchor: null,
-  cut: [],
+  clipboard: { ids: [], cut: false },
   dragged: [],
   dropFolder: null,
   setMenu: (menu) => set({ menu }),
@@ -116,18 +116,29 @@ async function move(ids: string[], folderId: string) {
   focusRow(moved[0].to)
 }
 
-export function cut(id: string) {
+export function take(id: string, cut: boolean) {
   const ids = targetsOf(id)
   if (ids.length === 0 || !hasFolder()) return
-  useExplorerUi.setState({ cut: ids })
-  store().announce(`${ids.length} item${ids.length === 1 ? '' : 's'} cut. Paste in a folder to move.`, 4000)
+  useExplorerUi.setState({ clipboard: { ids, cut } })
+  store().announce(`${ids.length} item${ids.length === 1 ? '' : 's'} ${cut ? 'cut' : 'copied'}. Paste in a folder.`, 4000)
 }
 
+export const forgetClipboard = () => useExplorerUi.setState({ clipboard: { ids: [], cut: false } })
+
 export async function paste(id: string) {
-  const { cut: ids } = useExplorerUi.getState()
+  const { ids, cut } = useExplorerUi.getState().clipboard
   if (ids.length === 0) return
-  useExplorerUi.setState({ cut: [] })
-  await move(ids, folderOf(id))
+  if (cut) {
+    forgetClipboard()
+    return move(ids, folderOf(id))
+  }
+  if (!hasFolder()) return
+  // Copy, then Paste, on the same folder makes a second one next to it.
+  const folder = ids.includes(id) ? (store().findNode(id)?.parentId ?? 'root') : folderOf(id)
+  const copies = await store().copyEntries(ids, folder)
+  if (copies.length === 0) return
+  select(copies.map((c) => c.to))
+  focusRow(copies[0].to)
 }
 
 const hasFiles = (data: DataTransfer) => [...data.types].includes('Files')

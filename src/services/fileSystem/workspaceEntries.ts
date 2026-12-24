@@ -9,7 +9,7 @@ export type EntryPlace =
 export type EntryResult =
   | (Extract<EntryChange, { ok: true }> & { fileHandles?: Record<string, FileSystemFileHandle> })
   | Extract<EntryChange, { ok: false }>
-type EntryRequest = { op: 'createFolder' | 'createFile' | 'rename' | 'delete'; path: string; to?: string; permanent?: boolean }
+type EntryRequest = { op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete'; path: string; to?: string; permanent?: boolean }
 
 export async function changeEntry(place: EntryPlace, request: EntryRequest): Promise<EntryResult> {
   try {
@@ -51,7 +51,7 @@ async function changeInBrowser(root: FileSystemDirectoryHandle, { op, path, to }
   const [folder, name] = split(path)
   const parent = await folderAt(root, folder)
   if (!parent) return { ok: false, reason: 'missing', error: `"${path}" is no longer on the disk.` }
-  const [newFolder, newName] = op === 'rename' ? split(to!) : [folder, name]
+  const [newFolder, newName] = op === 'rename' || op === 'copy' ? split(to!) : [folder, name]
   const target = newFolder === folder ? parent : await folderAt(root, newFolder)
   if (!target) return { ok: false, reason: 'failed', error: `"${newFolder}" is no longer on the disk.` }
   if (op !== 'delete' && (await childOf(target, newName))) {
@@ -69,6 +69,19 @@ async function changeInBrowser(root: FileSystemDirectoryHandle, { op, path, to }
   if (op === 'delete') {
     await parent.removeEntry(name, { recursive: true })
     return { ok: true }
+  }
+
+  if (op === 'copy') {
+    if (source.kind === 'directory' && ((await source.isSameEntry(target)) || (await source.resolve(target)))) {
+      return { ok: false, reason: 'failed', error: 'A folder cannot be copied into itself.' }
+    }
+    try {
+      await copyInto(target, source, newName, to!, {})
+    } catch (err) {
+      await target.removeEntry(newName, { recursive: true }).catch(() => undefined)
+      throw err
+    }
+    return { ok: true, ...(await readEntry((await childOf(target, newName))!, to!)) }
   }
 
   // Browsers cannot rename or move a folder: copy it, and remove the original once all is there.

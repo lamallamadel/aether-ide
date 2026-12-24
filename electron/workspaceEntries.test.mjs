@@ -100,3 +100,14 @@ it('replaces nothing when it copies, and leaves nothing behind when it fails', a
   expect(await importEntry({ root, folder: '../', source: path.join(dir, 'outside.txt') })).toMatchObject({ ok: false })
   expect(readdirSync(dir, { recursive: true }).sort()).toEqual([...before, 'a.txt'].sort())
 })
+
+it('copies inside the open folder', async () => {
+  symlinkSync('a.txt', at('src/link'))
+  expect(await change({ op: 'copy', path: 'src', to: 'src_copy' })).toMatchObject({ ok: true, node: { id: 'src_copy', parentId: 'root' } })
+  expect(readFileSync(at('src_copy/deep/c.txt'), 'utf8')).toBe('c')
+  expect(readdirSync(at('src_copy')).sort()).toEqual(readdirSync(at('src')).sort())
+  expect(await change({ op: 'copy', path: 'src/a.txt', to: 'src/b.txt' })).toMatchObject({ ok: false, reason: 'exists' })
+  expect(await change({ op: 'copy', path: 'src', to: 'src/deep/src' })).toMatchObject({ ok: false, error: expect.stringContaining('itself') })
+  expect(await change({ op: 'copy', path: 'none', to: 'n' })).toMatchObject({ ok: false, reason: 'missing' })
+  expect(readdirSync(root).sort()).toEqual(['src', 'src_copy'])
+})

@@ -109,7 +109,7 @@ function registerIpcHandlers() {
     const { root, distro } = request ?? {}
     if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid root path')
     if (typeof request.path !== 'string') throw new Error('Invalid path')
-    if (request.op === 'rename' && typeof request.to !== 'string') throw new Error('Invalid path')
+    if (['rename', 'copy'].includes(request.op) && typeof request.to !== 'string') throw new Error('Invalid path')
     const place = distro ? { root: toUncPath(distro, root), linuxRoot: root } : {}
     return changeEntry({ ...request, ...place }, { trash: (file) => shell.trashItem(file) })
   })
