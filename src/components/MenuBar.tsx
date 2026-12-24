@@ -28,7 +28,7 @@ export function MenuBar() {
     toggleSidebar,
     toggleAiPanel,
     createUntitledFile,
-    closeFile,
+    requestCloseFile,
     editorFontSizePx,
     setEditorFontSizePx,
     editorWordWrap,
@@ -63,7 +63,7 @@ export function MenuBar() {
       toggleSidebar: s.toggleSidebar,
       toggleAiPanel: s.toggleAiPanel,
       createUntitledFile: s.createUntitledFile,
-      closeFile: s.closeFile,
+      requestCloseFile: s.requestCloseFile,
       editorFontSizePx: s.editorFontSizePx,
       setEditorFontSizePx: s.setEditorFontSizePx,
       editorWordWrap: s.editorWordWrap,
@@ -202,7 +202,7 @@ export function MenuBar() {
           id: 'file-close',
           label: 'Close Editor',
           action: () => {
-             if (activeFileId) closeFile(activeFileId)
+             if (activeFileId) requestCloseFile(activeFileId)
           }
         },
         { kind: 'separator', id: 'file-sep-3' },
@@ -342,7 +342,7 @@ export function MenuBar() {
       openSettings,
       toggleAiPanel,
       toggleSidebar,
-      closeFile,
+      requestCloseFile,
       editorFontSizePx,
       setEditorFontSizePx,
       editorWordWrap,

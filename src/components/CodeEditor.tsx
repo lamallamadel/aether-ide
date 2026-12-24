@@ -10,12 +10,13 @@ import {
 import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { keymap } from '@codemirror/view'
-import { Compartment, EditorState, Facet } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Facet } from '@codemirror/state'
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, lineNumbers } from '@codemirror/view'
 import { showMinimap } from '@replit/codemirror-minimap'
 import type { EditorMetrics } from './EditorPositionBar'
 import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
+import { flushPendingEdits, getEditorSession, keepEditorSession, registerPendingEdits } from '../state/editorSessions'
 import { useShallow } from 'zustand/react/shallow'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
@@ -23,7 +24,7 @@ import { markdown } from '@codemirror/lang-markdown'
 import { yaml } from '@codemirror/lang-yaml'
 import { aether, aetherCompletions } from '../lang-aether'
 import { gutter, GutterMarker } from '@codemirror/view'
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ExtractedSymbol } from '../services/syntax/syntaxTypes'
 import type { SerializedNode, SerializedTree } from '../services/syntax/syntaxTypes'
 
@@ -226,10 +227,85 @@ const getThemeConfig = (theme: string) => {
   }
 }
 
+const CHANGE_DELAY_MS = 250
+
+// Shared by all editors: the state kept for a file may be shown later by another
+// instance of this component, which must be able to replace these parts.
+const languageCompartment = new Compartment()
+const wrapCompartment = new Compartment()
+const themeCompartment = new Compartment()
+const minimapCompartment = new Compartment()
+const aiGutterDataCompartment = new Compartment()
+const fileIdFacetCompartment = new Compartment()
+const lintCompartment = new Compartment()
+const listenerCompartment = new Compartment()
+
+/** Marks a change that comes from the store, which must not be sent back to it. */
+const fromStore = Annotation.define<boolean>()
+
+const metricsOf = (state: EditorState): EditorMetrics => {
+  const sel = state.selection.main
+  const line = state.doc.lineAt(sel.head)
+  return { line: line.number, column: sel.head - line.from + 1, selectionLength: sel.to - sel.from }
+}
+
+/** CodeMirror only keeps `\n`; files with Windows line ends must keep theirs. */
+const textForDisk = (state: EditorState, crlf: boolean): string =>
+  crlf ? state.doc.toString().replace(/\n/g, '\r\n') : state.doc.toString()
+
+/** The one replacement that turns `from` into `to`, so that the cursor and the undo history survive. */
+const smallestChange = (from: string, to: string): { from: number; to: number; insert: string } | null => {
+  if (from === to) return null
+  const shortest = Math.min(from.length, to.length)
+  let start = 0
+  while (start < shortest && from[start] === to[start]) start++
+  let end = 0
+  while (end < shortest - start && from[from.length - 1 - end] === to[to.length - 1 - end]) end++
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) }
+}
+
+const minimapExtension = (enabled: boolean) =>
+  showMinimap.of(
+    enabled
+      ? { create: () => ({ dom: document.createElement('div') }), displayText: 'blocks', showOverlay: 'mouse-over' }
+      : null
+  )
+
+const lintExtension = (diagnostics: LspDiagnostic[]) =>
+  linter((view) => lspDiagnosticsToCodeMirror(view.state.doc.toString(), diagnostics), { delay: 0 })
+
+/** Without a selection, the whole line is used, as Ctrl+C and Ctrl+X do. */
+function copyToClipboard(view: EditorView, remove: boolean): boolean {
+  if (!navigator.clipboard) return false
+  const { state } = view
+  const sel = state.selection.main
+  const line = state.doc.lineAt(sel.head)
+  const range = sel.empty ? { from: line.from, to: Math.min(line.to + 1, state.doc.length) } : { from: sel.from, to: sel.to }
+  const text = sel.empty ? `${line.text}\n` : state.sliceDoc(range.from, range.to)
+  navigator.clipboard.writeText(text).then(
+    () => {
+      // Only what was copied may go, and only if it is still there.
+      if (remove && view.state.doc.eq(state.doc)) view.dispatch({ changes: range, userEvent: 'delete.cut' })
+    },
+    (err) => console.warn('Copy failed', err)
+  )
+  return true
+}
+
+function pasteFromClipboard(view: EditorView): boolean {
+  if (!navigator.clipboard?.readText) return false
+  navigator.clipboard.readText().then(
+    (text) => view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.paste', scrollIntoView: true }),
+    (err) => console.warn('Paste failed', err)
+  )
+  return true
+}
+
 export function CodeEditor(props: {
   fileId: string | null
   value: string
-  onChange: (next: string) => void
+  /** Called shortly after the user typed, with the file the text belongs to. */
+  onChange: (fileId: string, next: string) => void
   fontSizePx: number
   fontFamily: string
   theme: string
@@ -245,16 +321,13 @@ export function CodeEditor(props: {
   onEditorMetricsRef.current = onEditorMetrics
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
-  const lastValueRef = useRef<string>(value)
-  const lastFileIdRef = useRef<string | null>(null)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  /** The last text exchanged with the store, in either direction. */
+  const knownValueRef = useRef<string | null>(null)
+  const shownFileRef = useRef<string | null>(null)
+  const crlfRef = useRef(false)
   const debounceRef = useRef<number | null>(null)
-  const languageCompartment = useRef(new Compartment()).current
-  const wrapCompartment = useRef(new Compartment()).current
-  const themeCompartment = useRef(new Compartment()).current
-  const minimapCompartment = useRef(new Compartment()).current
-  const aiGutterDataCompartment = useRef(new Compartment()).current
-  const fileIdFacetCompartment = useRef(new Compartment()).current
-  const lintCompartment = useRef(new Compartment()).current
 
   const symbols = useEditorStore(useShallow((s) => s.symbolsByFile[fileId ?? ''] ?? EMPTY_SYMBOLS))
   const syntaxTree = useEditorStore(useShallow((s) => s.syntaxTrees[fileId ?? '']))
@@ -303,12 +376,41 @@ export function CodeEditor(props: {
     )
   }, [fontSizePx, fontFamily, theme])
 
-  useEffect(() => {
-    if (!hostRef.current) return
-    if (viewRef.current) return
+  /** Sends the text typed since the last change event to the store. */
+  const flush = useCallback(() => {
+    if (debounceRef.current === null) return
+    window.clearTimeout(debounceRef.current)
+    debounceRef.current = null
+    const view = viewRef.current
+    const file = shownFileRef.current
+    if (!view || file === null) return
+    const text = textForDisk(view.state, crlfRef.current)
+    knownValueRef.current = text
+    onChangeRef.current(file, text)
+  }, [])
 
-    const state = EditorState.create({
-      doc: value,
+  const listener = EditorView.updateListener.of((u) => {
+    if (u.selectionSet || u.docChanged) onEditorMetricsRef.current?.(metricsOf(u.state))
+    if (!u.docChanged || u.transactions.some((tr) => tr.annotation(fromStore))) return
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
+    debounceRef.current = window.setTimeout(flush, CHANGE_DELAY_MS)
+  })
+
+  /** Everything that belongs to this editor and not to the file. */
+  const configEffects = () => [
+    listenerCompartment.reconfigure(listener),
+    languageCompartment.reconfigure([language]),
+    themeCompartment.reconfigure(baseTheme),
+    wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+    minimapCompartment.reconfigure(minimapExtension(minimap)),
+    aiGutterDataCompartment.reconfigure(aiGutterDataFacet.of(gutterData)),
+    fileIdFacetCompartment.reconfigure(aetherFileIdFacet.of(fileId)),
+    lintCompartment.reconfigure(lintExtension(lspDiagnostics)),
+  ]
+
+  const createState = (doc: string) =>
+    EditorState.create({
+      doc,
       extensions: [
         lineNumbers(),
         foldGutter(),
@@ -322,82 +424,43 @@ export function CodeEditor(props: {
         search(),
         highlightSelectionMatches({ highlightWordAroundCursor: true }),
         aiGutter,
-        fileIdFacetCompartment.of(aetherFileIdFacet.of(fileId)),
-        EditorView.updateListener.of((u) => {
-          if (u.selectionSet || u.docChanged) {
-            const cb = onEditorMetricsRef.current
-            if (cb) {
-              const view = u.view
-              const sel = view.state.selection.main
-              const line = view.state.doc.lineAt(sel.head)
-              const lineNum = line.number
-              const col = sel.head - line.from + 1
-              const len = sel.empty ? 0 : Math.abs(sel.to - sel.from)
-              cb({ line: lineNum, column: col, selectionLength: len })
-            }
-          }
-          if (!u.docChanged) return
-          const next = u.state.doc.toString()
-          lastValueRef.current = next
-          if (debounceRef.current) window.clearTimeout(debounceRef.current)
-          debounceRef.current = window.setTimeout(() => onChange(next), 250)
-        }),
-        themeCompartment.of(baseTheme),
-        wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
-        languageCompartment.of(language ? [language] : []),
+        listenerCompartment.of([]),
+        themeCompartment.of([]),
+        wrapCompartment.of([]),
+        languageCompartment.of([]),
         syntaxHighlighting(aetherHighlightStyle),
-        minimapCompartment.of(
-          minimap
-            ? showMinimap.of({
-                create: () => ({ dom: document.createElement('div') }),
-                displayText: 'blocks',
-                showOverlay: 'mouse-over',
-              })
-            : showMinimap.of(null)
-        ),
-        aiGutterDataCompartment.of(aiGutterDataFacet.of(gutterData)),
-        lintCompartment.of(
-          linter((view) => lspDiagnosticsToCodeMirror(view.state.doc.toString(), lspDiagnostics), { delay: 0 })
-        ),
+        minimapCompartment.of([]),
+        aiGutterDataCompartment.of([]),
+        fileIdFacetCompartment.of([]),
+        lintCompartment.of([]),
       ],
     })
 
-    const view = new EditorView({ state, parent: hostRef.current })
-    viewRef.current = view
+  /** Keeps the undo history, the cursor and the scroll position of the file on screen. */
+  const leaveFile = useCallback(() => {
+    flush()
+    const view = viewRef.current
+    const file = shownFileRef.current
+    if (view && file !== null && useEditorStore.getState().openFiles.includes(file)) {
+      keepEditorSession(paneId, file, { state: view.state, scroll: view.scrollSnapshot() })
+    }
+  }, [flush, paneId])
 
-    queueMicrotask(() => {
-      const cb = onEditorMetricsRef.current
-      if (!cb) return
-      const sel = view.state.selection.main
-      const line = view.state.doc.lineAt(sel.head)
-      cb({
-        line: line.number,
-        column: sel.head - line.from + 1,
-        selectionLength: sel.empty ? 0 : Math.abs(sel.to - sel.from),
-      })
-    })
+  useEffect(() => {
+    if (!hostRef.current) return
+    const view = new EditorView({ parent: hostRef.current })
+    viewRef.current = view
+    const epoch = useEditorStore.getState().workspaceEpoch
+    const unregister = registerPendingEdits(flush)
 
     const runner = (cmd: EditorCommand): boolean => {
       try {
-        const target = { state: view.state, dispatch: (tr: import('@codemirror/state').Transaction) => view.dispatch(tr) }
-        if (cmd === 'undo') return undo(target)
-        if (cmd === 'redo') return redo(target)
-        if (cmd === 'selectAll') return selectAll(target)
+        if (cmd === 'undo') return undo(view)
+        if (cmd === 'redo') return redo(view)
+        if (cmd === 'selectAll') return selectAll(view)
         if (cmd === 'findInFile') return openSearchPanel(view)
-        if (cmd === 'copy' || cmd === 'paste' || cmd === 'cut') {
-          view.focus()
-          const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform)
-          const key = cmd === 'copy' ? 'c' : cmd === 'cut' ? 'x' : 'v'
-          const ev = new KeyboardEvent('keydown', {
-            key,
-            ctrlKey: !isMac,
-            metaKey: isMac,
-            bubbles: true,
-          })
-          view.dom.dispatchEvent(ev)
-          return true
-        }
-        return false
+        view.focus()
+        return cmd === 'paste' ? pasteFromClipboard(view) : copyToClipboard(view, cmd === 'cut')
       } catch {
         return false
       }
@@ -405,99 +468,75 @@ export function CodeEditor(props: {
     const tid = window.setTimeout(() => useEditorStore.getState().setEditorCommandRunner(paneId, runner), 0)
 
     const onFocusIn = () => {
+      // Text just typed in the other pane must be here before this one is edited.
+      flushPendingEdits()
       useEditorStore.getState().setActiveEditorPane(paneId)
     }
     view.dom.addEventListener('focusin', onFocusIn)
 
     return () => {
+      // After another workspace was loaded, this text must not reach a file with the same name.
+      if (useEditorStore.getState().workspaceEpoch === epoch) leaveFile()
+      else if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
+      unregister()
       view.dom.removeEventListener('focusin', onFocusIn)
       window.clearTimeout(tid)
       useEditorStore.getState().setEditorCommandRunner(paneId, null)
-      if (debounceRef.current) window.clearTimeout(debounceRef.current)
       view.destroy()
       viewRef.current = null
+      shownFileRef.current = null
     }
-  }, [baseTheme, language, onChange, wordWrap, paneId])
+  }, [flush, leaveFile, paneId])
 
+  /** Shows `value`: another file, or a change that came from outside this editor. */
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    const current = view.state.doc.toString()
-    if (current !== value && lastValueRef.current !== value) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
-      lastValueRef.current = value
+    const doc = value.replace(/\r\n?/g, '\n')
+    if (shownFileRef.current !== fileId) {
+      leaveFile()
+      const session = fileId === null ? undefined : getEditorSession(paneId, fileId)
+      view.setState(session?.state ?? createState(doc))
+      shownFileRef.current = fileId
+      view.dispatch({ effects: session ? [...configEffects(), session.scroll] : configEffects() })
+      onEditorMetricsRef.current?.(metricsOf(view.state))
+    } else if (value === knownValueRef.current) {
+      return
+    } else if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
     }
-  }, [value])
-
-  /** Changement d’onglet / Save As : recharger le document même si le texte est identique. */
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    const prev = lastFileIdRef.current
-    lastFileIdRef.current = fileId
-    if (prev !== null && prev !== fileId) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
-      lastValueRef.current = value
-    }
-  }, [fileId, value])
+    knownValueRef.current = value
+    crlfRef.current = value.includes('\r\n')
+    const changes = smallestChange(view.state.doc.toString(), doc)
+    if (changes) view.dispatch({ changes, annotations: fromStore.of(true) })
+    // The other effects below follow the settings; only the file and its text matter here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileId, value, paneId, leaveFile])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: languageCompartment.reconfigure(language ? [language] : []),
-    })
+    viewRef.current?.dispatch({ effects: languageCompartment.reconfigure([language]) })
   }, [language])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({ effects: themeCompartment.reconfigure(baseTheme) })
+    viewRef.current?.dispatch({ effects: themeCompartment.reconfigure(baseTheme) })
   }, [baseTheme])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({ effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []) })
+    viewRef.current?.dispatch({ effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []) })
   }, [wordWrap])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: minimapCompartment.reconfigure(
-        minimap
-          ? showMinimap.of({
-              create: () => ({ dom: document.createElement('div') }),
-              displayText: 'blocks',
-              showOverlay: 'mouse-over',
-            })
-          : showMinimap.of(null)
-      ),
-    })
+    viewRef.current?.dispatch({ effects: minimapCompartment.reconfigure(minimapExtension(minimap)) })
   }, [minimap])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({ effects: aiGutterDataCompartment.reconfigure(aiGutterDataFacet.of(gutterData)) })
+    viewRef.current?.dispatch({ effects: aiGutterDataCompartment.reconfigure(aiGutterDataFacet.of(gutterData)) })
   }, [gutterData])
 
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({ effects: fileIdFacetCompartment.reconfigure(aetherFileIdFacet.of(fileId)) })
-  }, [fileId])
-
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    const diagsSnapshot = lspDiagnostics
-    view.dispatch({
-      effects: lintCompartment.reconfigure(
-        linter((view) => lspDiagnosticsToCodeMirror(view.state.doc.toString(), diagsSnapshot), { delay: 0 })
-      ),
-    })
+    viewRef.current?.dispatch({ effects: lintCompartment.reconfigure(lintExtension(lspDiagnostics)) })
   }, [lspDiagnostics])
 
   useEffect(() => {

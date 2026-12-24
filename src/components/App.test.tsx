@@ -89,6 +89,30 @@ describe('App', () => {
     })
   }, 15000)
 
+  it('Ctrl+S works from the code editor and from a field, but not from the terminal', () => {
+    const saveSpy = vi.fn().mockResolvedValue(true)
+    useEditorStore.setState({ activeFileId: 'App.tsx', hasFileHandle: () => true, saveFileToDisk: saveSpy })
+    render(<App />)
+    const press = (className: string, tag: string, key: string) => {
+      const host = document.createElement('div')
+      host.className = className
+      const target = host.appendChild(document.createElement(tag))
+      document.body.appendChild(host)
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }))
+      host.remove()
+    }
+    press('cm-editor', 'textarea', 's')
+    expect(saveSpy).toHaveBeenCalledTimes(1)
+    press('', 'input', 's')
+    expect(saveSpy).toHaveBeenCalledTimes(2)
+    press('xterm', 'textarea', 's')
+    expect(saveSpy).toHaveBeenCalledTimes(2)
+    press('', 'input', 'k')
+    expect(useEditorStore.getState().commandPaletteOpen).toBe(false)
+    press('cm-editor', 'textarea', 'k')
+    expect(useEditorStore.getState().commandPaletteOpen).toBe(true)
+  }, 15000)
+
   it('ouvre les settings depuis le menu View', async () => {
     const user = userEvent.setup()
     render(<App />)

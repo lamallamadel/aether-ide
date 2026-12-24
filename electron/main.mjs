@@ -59,6 +59,18 @@ function createWindow() {
     })
   }
 
+  // The page refuses to close while files are not saved; Electron shows no question by itself.
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      message: 'Some files have unsaved changes.',
+      buttons: ['Keep editing', 'Close without saving'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (choice === 1) event.preventDefault()
+  })
+
   mainWindow.on('closed', () => {
     mainWindow = null
   })
