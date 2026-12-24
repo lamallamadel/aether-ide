@@ -36,7 +36,7 @@ export interface PtyBridge {
 export interface WslBridge {
   checkAvailable: () => Promise<{ available: boolean; wslVersion?: string }>
   listDistros: () => Promise<WslDistro[]>
-  loadWorkspace: (distro: string, linuxPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+  loadWorkspace: (distro: string, linuxPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (distro: string, rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (distro: string, rootPath: string, relativePath: string) => Promise<string | null>
   browseFolders: (distro: string, basePath: string) => Promise<string[]>
@@ -49,7 +49,7 @@ export interface AetherDesktopBridge {
   platform: string
   versions: { electron: string; chrome: string }
   pickWorkspaceRoot: () => Promise<string | null>
-  loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+  loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
   runNpmScript: (rootPath: string, script: string) => Promise<{ ok?: boolean; message?: string }>

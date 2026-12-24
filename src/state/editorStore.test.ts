@@ -22,6 +22,7 @@ vi.mock('../services/fileSystem/electronNativeWorkspace', () => ({
   nativeLoadWorkspace: vi.fn(),
   nativeReadTextRelative: vi.fn(),
   nativeWriteFileRelative: vi.fn(),
+  setRemoteFiles: vi.fn(),
 }))
 
 vi.mock('../services/fileSystem/fileSystemAccess', async (importOriginal) => {
@@ -273,13 +274,13 @@ describe('editorStore', () => {
     expect(getFileContent('App.tsx')).toBe('const x = 42')
   })
 
-  it('setCommandPaletteOpen, setIndexingError, setStorageQuotaExceeded, setPerf', () => {
-    const { setCommandPaletteOpen, setIndexingError, setStorageQuotaExceeded, setPerf } =
+  it('setCommandPaletteOpen, setWorkspaceProblem, setStorageQuotaExceeded, setPerf', () => {
+    const { setCommandPaletteOpen, setWorkspaceProblem, setStorageQuotaExceeded, setPerf } =
       useEditorStore.getState()
     setCommandPaletteOpen(true)
     expect(useEditorStore.getState().commandPaletteOpen).toBe(true)
-    setIndexingError('Index failed')
-    expect(useEditorStore.getState().indexingError).toBe('Index failed')
+    setWorkspaceProblem('Index failed')
+    expect(useEditorStore.getState().workspaceProblem).toBe('Index failed')
     setStorageQuotaExceeded(true)
     expect(useEditorStore.getState().storageQuotaExceeded).toBe(true)
     setPerf({ longTaskCount: 5, longTaskMaxMs: 100, slowFrameCount: 2, slowFrameMaxMs: 50 })
@@ -354,13 +355,13 @@ describe('editorStore', () => {
     expect(state.worktreeChanges).toEqual({})
   })
 
-  it('loadProjectFromDirectory met indexingError en cas d\'erreur', async () => {
+  it('loadProjectFromDirectory met workspaceProblem en cas d\'erreur', async () => {
     const { readDirectoryRecursive } = await import('../services/fileSystem/fileSystemAccess')
     ;(readDirectoryRecursive as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Access denied'))
     const { loadProjectFromDirectory } = useEditorStore.getState()
     const mockHandle = {} as FileSystemDirectoryHandle
     await loadProjectFromDirectory(mockHandle)
-    expect(useEditorStore.getState().indexingError).toBe('Access denied')
+    expect(useEditorStore.getState().workspaceProblem).toBe('Access denied')
   })
 
   it('saveFileToDisk retourne false sans handle', async () => {
@@ -522,7 +523,7 @@ describe('editorStore', () => {
     vi.mocked(nativeLoadWorkspace).mockRejectedValueOnce(new Error('disk'))
     const { loadProjectFromNativePath } = useEditorStore.getState()
     await loadProjectFromNativePath('/bad')
-    expect(useEditorStore.getState().indexingError).toBe('disk')
+    expect(useEditorStore.getState().workspaceProblem).toBe('disk')
     expect(useEditorStore.getState().workspaceEnvironmentStatus).toBe('degraded')
   })
 

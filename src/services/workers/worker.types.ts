@@ -1,4 +1,4 @@
-export type WorkerEventType = 'PARSE' | 'DIFF' | 'CHUNK' | 'VECTORIZE' | 'INDEX_BUILD' | 'INDEX_SEARCH'
+export type WorkerEventType = 'PARSE' | 'DIFF' | 'CHUNK' | 'VECTORIZE'
 
 export interface WorkerMessage<T = any> {
     id: string

@@ -14,8 +14,12 @@ const EXCLUDED_DIRS = new Set([
   'venv',
 ])
 
-const MAX_FILES = 1000
-const MAX_DEPTH = 10
+/** `target` holds what these tools build, next to their project file. */
+const BUILDS_IN_TARGET = ['Wind.toml', 'Cargo.toml']
+
+const MAX_FILES = 10_000
+const MAX_DEPTH = 64
+const MAX_FILE_BYTES = 2 * 1024 * 1024
 
 function getLanguageFromExtension(name: string): string | undefined {
   const lower = name.toLowerCase()
@@ -54,6 +58,23 @@ export async function readFileContent(handle: FileSystemFileHandle): Promise<str
   return file.text()
 }
 
+/** The text of a file, or why it cannot be edited (see electron/workspaceTree.mjs). */
+async function readForEditing(handle: FileSystemFileHandle): Promise<{ content: string; unavailable?: string }> {
+  try {
+    const file = await handle.getFile()
+    if (file.size > MAX_FILE_BYTES) return { content: '', unavailable: 'This file is too large to edit here.' }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    if (bytes.includes(0)) return { content: '', unavailable: 'This is a binary file.' }
+    try {
+      return { content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+    } catch {
+      return { content: '', unavailable: 'This file is not in UTF-8.' }
+    }
+  } catch {
+    return { content: '', unavailable: 'This file cannot be read.' }
+  }
+}
+
 export async function writeFileContent(handle: FileSystemFileHandle, content: string): Promise<void> {
   const writable = await handle.createWritable()
   await writable.write(content)
@@ -69,6 +90,8 @@ export interface ReadDirectoryOptions {
 export interface ReadDirectoryResult {
   files: FileNode[]
   fileHandles: Record<string, FileSystemFileHandle>
+  /** Some files are missing, because there are too many. */
+  truncated: boolean
 }
 
 /**
@@ -84,6 +107,7 @@ export async function readDirectoryRecursive(
   const excluded = options?.excludedDirs ?? EXCLUDED_DIRS
 
   let fileCount = 0
+  let truncated = false
   const rootName = handle.name
   const fileHandles: Record<string, FileSystemFileHandle> = {}
 
@@ -92,13 +116,18 @@ export async function readDirectoryRecursive(
     pathPrefix: string,
     depth: number
   ): Promise<FileNode[]> {
-    if (depth > maxDepth || fileCount >= maxFiles) return []
+    if (depth > maxDepth) {
+      truncated = true
+      return []
+    }
     const children: FileNode[] = []
-    for await (const entry of dirHandle.values()) {
-      if (fileCount >= maxFiles) break
+    const entries: FileSystemHandle[] = []
+    for await (const entry of dirHandle.values()) entries.push(entry)
+    const hasBuilds = entries.some((entry) => BUILDS_IN_TARGET.includes(entry.name))
+    for (const entry of entries) {
       const name = entry.name
       if (entry.kind === 'directory') {
-        if (excluded.has(name)) continue
+        if (excluded.has(name) || (hasBuilds && name === 'target')) continue
         const folderPath = pathPrefix ? `${pathPrefix}/${name}` : name
         const subChildren = await walk(entry as FileSystemDirectoryHandle, folderPath, depth + 1)
         children.push({
@@ -110,23 +139,21 @@ export async function readDirectoryRecursive(
           children: subChildren,
         })
       } else if (entry.kind === 'file') {
+        if (fileCount >= maxFiles) {
+          truncated = true
+          break
+        }
         fileCount++
         const filePath = pathPrefix ? `${pathPrefix}/${name}` : name
         const fileHandle = entry as FileSystemFileHandle
         fileHandles[filePath] = fileHandle
-        let content = ''
-        try {
-          content = await readFileContent(fileHandle)
-        } catch {
-          content = `// Error reading ${name}`
-        }
         children.push({
           id: filePath,
           name,
           type: 'file',
           language: getLanguageFromExtension(name),
           parentId: pathPrefix || 'root',
-          content,
+          ...(await readForEditing(fileHandle)),
         })
       }
     }
@@ -143,5 +170,5 @@ export async function readDirectoryRecursive(
       children,
     },
   ]
-  return { files, fileHandles }
+  return { files, fileHandles, truncated }
 }

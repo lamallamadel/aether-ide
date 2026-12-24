@@ -8,19 +8,21 @@ import type { StringStream } from '@codemirror/language'
 
 // ---- Token sets (from Lexer.h) -----------------------------------------
 
-const KEYWORDS = new Set([
+export const KEYWORDS = new Set([
   'fn', 'let', 'mut', 'return', 'if', 'else', 'while', 'for', 'match',
   'yield', 'spawn', 'parallel_scope', 'import', 'package', 'pub', 'extern',
-  'async', 'await', 'try', 'in',
+  'async', 'await', 'try', 'in', 'param', 'bound', 'trace',
 ])
 
-const DECLARATION_KEYWORDS = new Set([
-  'struct', 'enum', 'state', 'trait', 'impl',
+export const DECLARATION_KEYWORDS = new Set([
+  'struct', 'enum', 'state', 'trait', 'impl', 'model', 'objective', 'verify', 'judge',
 ])
+
+export const SCALAR_TYPES = ['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'bool', 'String']
 
 const BUILTIN_TYPES = new Set([
-  'i32', 'i64', 'f32', 'f64', 'bool', 'String', 'Vector', 'Map', 'Set',
-  'Result', 'Transition', 'void',
+  ...SCALAR_TYPES, 'Vec', 'Vector', 'Map', 'Set', 'Option',
+  'Result', 'Tensor', 'Transition', 'void',
 ])
 
 const CONSTANTS = new Set([

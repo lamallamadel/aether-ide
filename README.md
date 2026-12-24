@@ -11,7 +11,7 @@ Application web inspirée de Sublime/Cursor, implémentée à partir des spécif
 - Éditeur CodeMirror 6 (édition + wrap + font-size) + parsing Tree-sitter (worker)
 - Panneau de chat IA (mock streaming + indicateur de saisie)
 - Palette de commandes : recherche fichiers + actions (Toggle Sidebar, Ask AI, Global Search, Mission Control)
-- Global Search : recherche contenu (TF‑IDF) / filename / Knowledge (GraphRAG “lazy” minimal via IndexedDB) + filtres (scope + extensions)
+- Global Search : recherche contenu (texte exact) / filename / Knowledge (GraphRAG “lazy” minimal via IndexedDB) + filtres (scope + extensions)
 - Settings : modal catégorisée (Theme, Editor, Languages, Servers, AI Privacy, Environment, Keybindings, Workspace, Extensions), recherche et persistance de section
 - Raccourcis : Ctrl/Cmd+K (palette), Ctrl/Cmd+B (sidebar), Ctrl/Cmd+L (IA), Ctrl/Cmd+, (settings)
 - Mission Control : worktree fantôme + diff + Accept/Reject + badge de risque (trivial/review/high)
@@ -36,7 +36,7 @@ Application web inspirée de Sublime/Cursor, implémentée à partir des spécif
 
 ## Prototypes “architecture”
 - Buffer texte type piece table : `src/services/textBuffer/`
-- Indexation locale TF‑IDF + chunking : `src/services/indexing/` (+ worker `src/workers/indexer.worker.ts`)
+- Recherche de texte exacte dans les fichiers ouverts en mémoire : `src/services/search/`
 - JSON‑RPC in-memory (style MCP) + erreurs structurées : `src/services/jsonrpc/` et `src/services/mcp/`
 
 ## Structure du code

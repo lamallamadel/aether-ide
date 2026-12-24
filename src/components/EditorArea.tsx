@@ -132,6 +132,7 @@ export function EditorArea() {
   const {
     activeFileId,
     content,
+    unavailable,
     editorFontSizePx,
     editorWordWrap,
     editorMinimap,
@@ -148,6 +149,7 @@ export function EditorArea() {
       activeFileId: s.activeFileId,
       // Selected here so that a change made in one pane, or by a tool, reaches every editor.
       content: s.activeFileId ? s.getFileContent(s.activeFileId) : '',
+      unavailable: s.activeFileId ? s.findNode(s.activeFileId)?.unavailable : undefined,
       editorFontSizePx: s.editorFontSizePx,
       editorWordWrap: s.editorWordWrap,
       editorMinimap: s.editorMinimap,
@@ -271,6 +273,8 @@ export function EditorArea() {
           <div className="absolute inset-0 flex flex-col min-h-0 overflow-hidden">
             <RunConfigEditor configId={runConfigId} />
           </div>
+        ) : unavailable ? (
+          <div className="h-full flex items-center justify-center px-6 text-sm text-gray-500">{unavailable}</div>
         ) : activeFileId ? (
           <div className="absolute inset-0 flex flex-col min-h-0">
             <div className="flex-1 min-h-0 flex flex-col">{splitContent}</div>

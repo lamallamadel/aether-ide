@@ -7,7 +7,7 @@ import {
   defaultKeymap,
   indentWithTab,
 } from '@codemirror/commands'
-import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete'
+import { autocompletion, completionKeymap } from '@codemirror/autocomplete'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { keymap } from '@codemirror/view'
 import { Annotation, Compartment, EditorState, Facet, type Text } from '@codemirror/state'
@@ -24,7 +24,7 @@ import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { markdown } from '@codemirror/lang-markdown'
 import { yaml } from '@codemirror/lang-yaml'
-import { aether, aetherCompletions } from '../lang-aether'
+import { aether } from '../lang-aether'
 import { gutter, GutterMarker } from '@codemirror/view'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ExtractedSymbol } from '../services/syntax/syntaxTypes'
@@ -35,10 +35,6 @@ import { bracketMatching, foldGutter, foldKeymap, syntaxHighlighting, HighlightS
 import { tags } from '@lezer/highlight'
 import { setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import type { LspDiagnostic } from '../lsp/server/aetherEmbeddedServer'
-
-function aetherInlineCompletions(context: CompletionContext) {
-  return aetherCompletions(context)
-}
 
 const aetherHighlightStyle = HighlightStyle.define([
   { tag: tags.keyword, color: '#c084fc' }, // purple-400
@@ -158,14 +154,14 @@ const aiGutter = gutter({
 // --- End AI Gutter ---
 
 function languageForFile(fileId: string | null) {
-  if (!fileId) return aether()
+  if (!fileId) return []
   const lower = fileId.toLowerCase()
   if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return yaml()
   if (lower.endsWith('.aether')) return aether()
   if (lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.js') || lower.endsWith('.jsx')) return javascript({ typescript: true })
   if (lower.endsWith('.json')) return json()
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return markdown()
-  return aether()
+  return []
 }
 
 const getThemeConfig = (theme: string) => {
@@ -398,7 +394,7 @@ export function CodeEditor(props: {
         highlightActiveLine(),
         bracketMatching(),
         history(),
-        autocompletion({ override: [aetherInlineCompletions] }),
+        autocompletion(),
         keymap.of([...completionKeymap, indentWithTab, ...foldKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         search(),
         highlightSelectionMatches({ highlightWordAroundCursor: true }),

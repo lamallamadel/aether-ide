@@ -10,7 +10,7 @@ export type WorkspaceProviderKind = 'local' | 'wsl'
 export interface WorkspaceProvider {
   kind: WorkspaceProviderKind
   label: string
-  loadTree(rootPath: string): Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+  loadTree(rootPath: string): Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   readFile(rootPath: string, relativePath: string): Promise<string | null>
   writeFile(rootPath: string, relativePath: string, content: string): Promise<void>
   watchChanges?(rootPath: string, cb: (events: FsEvent[]) => void): () => void
@@ -27,7 +27,7 @@ export class LocalElectronProvider implements WorkspaceProvider {
   async loadTree(rootPath: string) {
     const d = window.aetherDesktop
     if (!d?.loadWorkspace) throw new Error('Electron workspace API unavailable')
-    return d.loadWorkspace(rootPath) as Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+    return d.loadWorkspace(rootPath) as Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   }
 
   async readFile(rootPath: string, relativePath: string) {

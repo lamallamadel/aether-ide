@@ -15,7 +15,7 @@ import {
   writeWorkspaceProjectConfig,
   writeWorkspaceProjectConfigNative,
 } from '../config/workspaceProjectConfig'
-import { nativeLoadWorkspace, nativeWriteFileRelative } from '../services/fileSystem/electronNativeWorkspace'
+import { nativeLoadWorkspace, nativeWriteFileRelative, setRemoteFiles } from '../services/fileSystem/electronNativeWorkspace'
 import type { WorkspaceProvider } from '../services/fileSystem/workspaceProvider'
 import type { RemoteConnectionStatus } from '../types/aether-desktop'
 import type { AetherProject, AetherSdk } from '../config/projectConfig'
@@ -108,7 +108,7 @@ export interface EditorState {
   editorSplitRatio: number
   aiMode: 'cloud' | 'local'
   aiHealth: AiHealthStatus
-  indexingError: string | null
+  workspaceProblem: string | null
   storageQuotaExceeded: boolean
   perf: PerfMetrics
   worktreeChanges: Record<string, { fileId: string; originalContent: string; proposedContent: string }>
@@ -192,7 +192,7 @@ export interface EditorState {
   newTerminal: () => void
   setAiMode: (mode: 'cloud' | 'local') => void
   setAiHealth: (status: AiHealthStatus) => void
-  setIndexingError: (error: string | null) => void
+  setWorkspaceProblem: (error: string | null) => void
   setStorageQuotaExceeded: (exceeded: boolean) => void
   setPerf: (metrics: PerfMetrics) => void
   getFileContent: (fileId: string) => string
@@ -313,11 +313,20 @@ export const toggleNode = (nodes: FileNode[], id: string): FileNode[] => {
 }
 
 export const updateFileContentInTree = (nodes: FileNode[], fileId: string, content: string): FileNode[] => {
-  return nodes.map((node) => {
-    if (node.id === fileId && node.type === 'file') return { ...node, content }
-    if (node.children) return { ...node, children: updateFileContentInTree(node.children, fileId, content) }
-    return node
+  // What does not change keeps its identity, so that the explorer does not draw it again.
+  let changed = false
+  const next = nodes.map((node) => {
+    if (node.id === fileId && node.type === 'file') {
+      changed = true
+      return { ...node, content }
+    }
+    if (!node.children) return node
+    const children = updateFileContentInTree(node.children, fileId, content)
+    if (children === node.children) return node
+    changed = true
+    return { ...node, children }
   })
+  return changed ? next : nodes
 }
 
 export const insertFileIntoFolder = (nodes: FileNode[], folderId: string, file: FileNode): FileNode[] => {
@@ -444,6 +453,8 @@ const upsertFileInWorkspaceTree = (nodes: FileNode[], filePath: string, content:
   })
 }
 
+const TOO_MANY_FILES = 'This folder is too large: some files are missing here and in the search.'
+
 let announcementTimer: number | undefined
 
 export const useEditorStore = create<EditorState>((set, get) => ({
@@ -475,7 +486,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   editorSplitRatio: 0.5,
   aiMode: 'cloud',
   aiHealth: 'loading',
-  indexingError: null,
+  workspaceProblem: null,
   storageQuotaExceeded: false,
   perf: { longTaskCount: 0, longTaskMaxMs: 0, slowFrameCount: 0, slowFrameMaxMs: 0 },
   worktreeChanges: {},
@@ -571,11 +582,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   setActiveFile: (fileId) => set({ activeFileId: fileId }),
-  setFileContent: (fileId, content) =>
+  setFileContent: (fileId, content) => {
+    // Its text is not the content of the file: saving it would destroy the file.
+    if (findNode(get().files, fileId)?.unavailable) return
     set((state) => ({
       files: updateFileContentInTree(state.files, fileId, content),
       unsavedFiles: trackUnsaved(state, fileId, content),
-    })),
+    }))
+  },
   setSyntaxForFile: (fileId, tree, symbols) => set((state) => ({ syntaxTrees: { ...state.syntaxTrees, [fileId]: tree }, symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
   setSymbolsForFile: (fileId, symbols) => set((state) => ({ symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
   setDiagnosticsForFile: (fileId, diagnostics) => set((state) => ({ diagnosticsByFile: { ...state.diagnosticsByFile, [fileId]: diagnostics } })),
@@ -654,7 +668,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }),
   setAiHealth: (status) => set({ aiHealth: status }),
-  setIndexingError: (error) => set({ indexingError: error }),
+  setWorkspaceProblem: (error) => set({ workspaceProblem: error }),
   setStorageQuotaExceeded: (exceeded) => set({ storageQuotaExceeded: exceeded }),
   setPerf: (metrics) => set({ perf: metrics }),
 
@@ -814,7 +828,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!mayDropWorkspace(get)) return
     set({ workspaceEnvironmentStatus: 'loading' })
     try {
-      const { files: newFiles, fileHandles: handles } = await readDirectoryRecursive(handle)
+      const { files: newFiles, fileHandles: handles, truncated } = await readDirectoryRecursive(handle)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -822,7 +836,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = handle.name || 'workspace'
       const overrides = await readWorkspaceOverridesFromRoot(handle)
@@ -855,12 +869,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         projectSettings: null,
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
       })
       const project = await readProjectConfigFsa(handle).catch(() => null)
       if (project) set({ projectSettings: project })
     } catch (err) {
       console.error('loadProjectFromDirectory failed', err)
-      set({ indexingError: err instanceof Error ? err.message : 'Failed to load project', workspaceEnvironmentStatus: 'degraded' })
+      set({ workspaceProblem: err instanceof Error ? err.message : 'Failed to load project', workspaceEnvironmentStatus: 'degraded' })
     }
   },
 
@@ -868,7 +883,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!mayDropWorkspace(get)) return
     set({ workspaceEnvironmentStatus: 'loading' })
     try {
-      const { files: newFiles, rootPath, workspaceLabel } = await nativeLoadWorkspace(absolutePath)
+      const { files: newFiles, rootPath, workspaceLabel, truncated } = await nativeLoadWorkspace(absolutePath)
+      setRemoteFiles(null)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -876,7 +892,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = workspaceLabel
       const overrides = await readWorkspaceOverridesFromNativeRoot(rootPath)
@@ -909,13 +925,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         projectSettings: null,
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
       })
       const project = await readProjectConfig(rootPath).catch(() => null)
       if (project) set({ projectSettings: project })
     } catch (err) {
       console.error('loadProjectFromNativePath failed', err)
       set({
-        indexingError: err instanceof Error ? err.message : 'Failed to load project',
+        workspaceProblem: err instanceof Error ? err.message : 'Failed to load project',
         workspaceEnvironmentStatus: 'degraded',
       })
     }
@@ -923,6 +940,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   saveFileToDisk: async (fileId) => {
     flushPendingEdits()
+    if (findNode(get().files, fileId)?.unavailable) return false
     const saved = (content: string) => set((state) => ({ unsavedFiles: trackSaved(state, fileId, content) }))
     const provider = get().activeProvider
     const rootPath = get().workspaceRootPath
@@ -969,6 +987,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const name = segments[segments.length - 1]
     if (!name) return { ok: false, error: 'Invalid file name' }
 
+    if (findNode(get().files, fileId)?.unavailable) return { ok: false, error: 'This file cannot be copied from here' }
     const content = get().getFileContent(fileId)
     const nativeRoot = get().workspaceRootPath
     if (nativeRoot) {
@@ -1220,8 +1239,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     if (!mayDropWorkspace(get)) return
     try {
-      const { files: newFiles, rootPath, workspaceLabel } = await provider.loadTree(linuxPath)
+      const { files: newFiles, rootPath, workspaceLabel, truncated } = await provider.loadTree(linuxPath)
       if (_connectionEpoch !== epoch) return
+      setRemoteFiles(provider)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -1229,7 +1249,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = workspaceLabel
       const runtimeEnv = get().runtimeEnvironment
@@ -1250,7 +1270,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         syntaxTrees: {},
         symbolsByFile: {},
         diagnosticsByFile: {},
-        indexingError: null,
         workspaceEnvironment,
         workspaceEnvironmentStatus: 'ready',
         aiMode: resolved.aiMode,
@@ -1259,6 +1278,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         remoteConnection: { ...conn, linuxRootPath: linuxPath },
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
         projectSettings: null,
       })
       const project = await readProjectConfig(rootPath).catch(() => null)
@@ -1283,6 +1303,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     ++_connectionEpoch
     const runtimeEnv = get().runtimeEnvironment
     const resolved = resolveEnvironment(runtimeEnv, null)
+    setRemoteFiles(null)
     set({
       remoteConnection: null,
       activeProvider: null,
@@ -1302,7 +1323,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       terminalPanelOpen: false,
       remotePickerOpen: false,
       wslFolderPromptOpen: false,
-      indexingError: null,
+      workspaceProblem: null,
       workspaceEnvironment: null,
       workspaceEnvironmentStatus: 'not_loaded',
       aiMode: resolved.aiMode,

@@ -11,7 +11,7 @@ beforeEach(() => {
     editorFontSizePx: 14,
     perf: { longTaskCount: 0, longTaskMaxMs: 0, slowFrameCount: 0, slowFrameMaxMs: 0 },
     aiHealth: 'full',
-    indexingError: null,
+    workspaceProblem: null,
     storageQuotaExceeded: false,
   })
 })
@@ -81,11 +81,11 @@ describe('StatusBar', () => {
 
   it('affiche les alertes indexing et stockage', () => {
     useEditorStore.setState({
-      indexingError: 'disk full',
+      workspaceProblem: 'disk full',
       storageQuotaExceeded: true,
     })
     render(<StatusBar />)
-    expect(screen.getByText('Indexing failed')).toBeInTheDocument()
+    expect(screen.getByText('Folder problem')).toBeInTheDocument()
     expect(screen.getByText('Storage full')).toBeInTheDocument()
   })
 })

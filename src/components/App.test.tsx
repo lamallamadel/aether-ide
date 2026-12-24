@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { INITIAL_FILES } from '../domain/fileNode'
 import { vectorStore } from '../services/db/VectorStore'
-import { workerBridge } from '../services/workers/WorkerBridge'
 import { useEditorStore } from '../state/editorStore'
 import { useRunStore } from '../run/runStore'
 import * as networkGuard from '../services/security/networkGuard'
@@ -158,14 +157,6 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Toggle Terminal' }).getAttribute('tabindex')).toBe('0')
     expect(screen.getByRole('button', { name: 'Open Settings' }).getAttribute('tabindex')).toBe('0')
   })
-
-  it('enregistre indexingError si INDEX_BUILD échoue', async () => {
-    vi.mocked(workerBridge.postRequest).mockRejectedValueOnce(new Error('index boom'))
-    render(<App />)
-    await waitFor(() => {
-      expect(useEditorStore.getState().indexingError).toBe('index boom')
-    })
-  }, 15000)
 
   it('aether-ai-click définit aiQuickFixContext', () => {
     render(<App />)

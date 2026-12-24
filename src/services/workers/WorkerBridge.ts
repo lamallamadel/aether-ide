@@ -4,9 +4,7 @@ const DEFAULT_TIMEOUT_MS = 60_000
 
 class WorkerBridge {
     private syntaxWorker: Worker | null = null
-    private indexerWorker: Worker | null = null
     private syntaxWorkerInitializing = false
-    private indexerWorkerInitializing = false
     private pendingRequests = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timer: ReturnType<typeof setTimeout> }>()
 
     constructor() {
@@ -20,7 +18,7 @@ class WorkerBridge {
             this.syntaxWorker = new Worker(new URL('../../workers/syntax.worker.ts', import.meta.url), {
                 type: 'module',
             })
-            this.setupWorkerListener(this.syntaxWorker, 'syntax')
+            this.setupWorkerListener(this.syntaxWorker)
         } catch (e) {
             console.error('WorkerBridge: Failed to create Syntax Worker', e)
             this.rejectAllPending('Syntax Worker failed to initialize')
@@ -29,23 +27,7 @@ class WorkerBridge {
         }
     }
 
-    private initIndexerWorker() {
-        if (this.indexerWorker || this.indexerWorkerInitializing) return
-        this.indexerWorkerInitializing = true
-        try {
-            this.indexerWorker = new Worker(new URL('../../workers/indexer.worker.ts', import.meta.url), {
-                type: 'module',
-            })
-            this.setupWorkerListener(this.indexerWorker, 'indexer')
-        } catch (e) {
-            console.error('WorkerBridge: Failed to create Indexer Worker', e)
-            this.rejectAllPending('Indexer Worker failed to initialize')
-        } finally {
-            this.indexerWorkerInitializing = false
-        }
-    }
-
-    private setupWorkerListener(worker: Worker, workerType: 'syntax' | 'indexer') {
+    private setupWorkerListener(worker: Worker) {
         worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
             const { id, payload, error } = event.data
             const request = this.pendingRequests.get(id)
@@ -64,13 +46,8 @@ class WorkerBridge {
         worker.onerror = (err) => {
             console.error('Worker Error:', err)
             this.rejectAllPending('Worker crashed')
-            if (workerType === 'syntax') {
-                this.syntaxWorker = null
-                this.syntaxWorkerInitializing = false
-            } else {
-                this.indexerWorker = null
-                this.indexerWorkerInitializing = false
-            }
+            this.syntaxWorker = null
+            this.syntaxWorkerInitializing = false
         }
     }
 
@@ -103,11 +80,6 @@ class WorkerBridge {
                     this.initSyntaxWorker()
                     targetWorker = this.syntaxWorker
                     break
-                case 'INDEX_BUILD':
-                case 'INDEX_SEARCH':
-                    this.initIndexerWorker()
-                    targetWorker = this.indexerWorker
-                    break
                 default:
                     clearTimeout(timer)
                     this.pendingRequests.delete(id)
@@ -129,9 +101,7 @@ class WorkerBridge {
     public terminate() {
         this.rejectAllPending('WorkerBridge terminated')
         this.syntaxWorker?.terminate()
-        this.indexerWorker?.terminate()
         this.syntaxWorker = null
-        this.indexerWorker = null
     }
 }
 

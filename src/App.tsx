@@ -18,7 +18,6 @@ import { useEditorStore } from './state/editorStore'
 import { flushPendingEdits } from './state/editorSessions'
 import { enableZeroEgress } from './services/security/networkGuard'
 import { startPerfMonitor } from './services/perf/perfMonitor'
-import { workerBridge } from './services/workers/WorkerBridge'
 import { vectorStore } from './services/db/VectorStore'
 import { THEME_COLORS } from './lib/theme'
 import { registerBuiltinExtensions } from './extensions/builtin/registerBuiltinExtensions'
@@ -31,9 +30,8 @@ import { loadRuntimeEnvironment } from './config/environment'
 import { useRunStore } from './run/runStore'
 
 export default function App() {
-  const { files, activeFileId, terminalDock, workspaceRootPath, workspaceHandle, setCommandPaletteOpen, setGoToSymbolOpen, toggleSidebar, toggleAiPanel, openSettings, setSidebarView, aiMode, setPerf, setAiHealth, ideThemeColor, setIndexingError, lspMode, externalLspEndpoint, setRuntimeEnvironment, hasFileHandle, saveFileToDisk } =
+  const { activeFileId, terminalDock, workspaceRootPath, workspaceHandle, setCommandPaletteOpen, setGoToSymbolOpen, toggleSidebar, toggleAiPanel, openSettings, setSidebarView, aiMode, setPerf, setAiHealth, ideThemeColor, lspMode, externalLspEndpoint, setRuntimeEnvironment, hasFileHandle, saveFileToDisk } =
     useEditorStore(useShallow((s) => ({
-      files: s.files,
       activeFileId: s.activeFileId,
       terminalDock: s.terminalDock,
       workspaceRootPath: s.workspaceRootPath,
@@ -48,7 +46,6 @@ export default function App() {
       setPerf: s.setPerf,
       setAiHealth: s.setAiHealth,
       ideThemeColor: s.ideThemeColor,
-      setIndexingError: s.setIndexingError,
       lspMode: s.lspMode,
       externalLspEndpoint: s.externalLspEndpoint,
       setRuntimeEnvironment: s.setRuntimeEnvironment,
@@ -106,33 +103,6 @@ export default function App() {
       extensionHost.activateByEvent('onLanguage:yaml').catch((e) => console.warn('YAML extension activation failed', e))
     }
   }, [activeFileId])
-
-  useEffect(() => {
-    // Indexing of Files (re-runs when files change, e.g. after Open Folder)
-    const flatFiles: { fileId: string; content: string }[] = []
-    const traverse = (nodes: typeof files) => {
-      for (const node of nodes) {
-        if (node.type === 'file') {
-          flatFiles.push({ fileId: node.id, content: node.content ?? '' })
-        }
-        if (node.children) traverse(node.children)
-      }
-    }
-    traverse(files)
-
-    console.log('App: Indexing...', { fileCount: flatFiles.length, files: flatFiles.map((f) => f.fileId) })
-
-    workerBridge
-      .postRequest('INDEX_BUILD', { files: flatFiles })
-      .then((res: unknown) => {
-        console.log('App: Indexing Complete:', res)
-        setIndexingError(null)
-      })
-      .catch((err: unknown) => {
-        console.error('App: Indexing Failed:', err)
-        setIndexingError(err instanceof Error ? err.message : 'Indexing failed')
-      })
-  }, [files, setIndexingError])
 
   // Load run configurations when workspace changes
   useEffect(() => {
