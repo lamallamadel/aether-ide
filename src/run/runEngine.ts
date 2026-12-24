@@ -4,8 +4,10 @@
  */
 import type { RunConfiguration, RunInstance, WindSubcommand } from './types'
 import type { AetherProject } from '../config/projectConfig'
-import { DEFAULT_WIND_PATH } from '../config/projectConfig'
+import { DEFAULT_SDK, DEFAULT_WIND_PATH } from '../config/projectConfig'
+import { flushPendingEdits } from '../state/editorSessions'
 import { useRunStore } from './runStore'
+import { windTargetOf } from './windTarget'
 
 let _instanceCounter = 0
 
@@ -21,70 +23,84 @@ function nowIso(): string {
 // Shell escaping — prevents command injection via user-controlled fields
 // ---------------------------------------------------------------------------
 
-function shellEscape(s: string): string {
-  if (/^[a-zA-Z0-9_.\/~$:=-]+$/.test(s)) return s
-  return `'${s.replace(/'/g, "'\\''")}'`
-}
+type Quote = (s: string) => string
 
-function escapeArgs(args: string[] | undefined): string {
-  if (!args?.length) return ''
-  return ' ' + args.map(shellEscape).join(' ')
-}
+const posixQuote: Quote = (s) =>
+  /^[a-zA-Z0-9_./~$:=-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`
+
+/** For cmd.exe, which knows only double quotes. */
+const windowsQuote: Quote = (s) => (/^[\w./\\:=-]+$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`)
+
+const isWindows = () => typeof window !== 'undefined' && window.aetherDesktop?.platform === 'win32'
 
 // ---------------------------------------------------------------------------
 // Resolve the shell command from a RunConfiguration
 // ---------------------------------------------------------------------------
 
 interface ResolvedCommand {
-  shell?: string
-  shellArgs?: string[]
+  /** On Windows, run it in WSL. Ignored elsewhere. */
+  wsl: boolean
   cmd: string
   cwd?: string
-  env?: Record<string, string>
+  env: Record<string, string>
 }
 
-/** Exported for unit tests (wind / aether command resolution). */
-export function resolveCommand(config: RunConfiguration, workspaceRoot: string | null, project: AetherProject | null): ResolvedCommand {
-  const cwd = config.cwd || workspaceRoot || undefined
-  const env = config.env ?? {}
+/** `cwd` may be relative to the workspace. */
+function workingFolder(cwd: string | undefined, root: string | null): string | undefined {
+  if (!cwd) return root ?? undefined
+  if (!root || /^([\\/~]|[A-Za-z]:)/.test(cwd)) return cwd
+  return `${root.replace(/[\\/]+$/, '')}/${cwd}`
+}
+
+/** Exported for unit tests. `remote`: the workspace is in a connected WSL distribution. */
+export function resolveCommand(
+  config: RunConfiguration,
+  workspaceRoot: string | null,
+  project: AetherProject | null,
+  remote = false
+): ResolvedCommand {
+  const wsl = remote || config.type === 'wsl' || config.type === 'aether' || config.type === 'wind'
+  const quote = isWindows() && !wsl ? windowsQuote : posixQuote
+  const cmd = mainCommand(config, project, quote)
+  const before = config.beforeLaunch?.trim()
+  return {
+    wsl,
+    // A failed first step stops the launch.
+    cmd: !before ? cmd : quote === windowsQuote ? `(${before}) && ${cmd}` : `{ ${before}\n} && {\n${cmd}\n}`,
+    cwd: workingFolder(config.cwd, workspaceRoot),
+    env: config.env ?? {},
+  }
+}
+
+function mainCommand(config: RunConfiguration, project: AetherProject | null, shellEscape: Quote): string {
+  const args = (config.args ?? []).map((a) => ` ${shellEscape(a)}`).join('')
   const sdk = project?.sdk ?? null
 
   switch (config.type) {
-    case 'npm': {
-      const script = shellEscape(config.npmScript ?? 'dev')
-      const argsStr = config.args?.length ? ` -- ${escapeArgs(config.args).trim()}` : ''
-      return { cmd: `npm run ${script}${argsStr}`, cwd, env }
-    }
-    case 'node': {
-      const file = shellEscape(config.nodeFile ?? 'index.js')
-      return { cmd: `node ${file}${escapeArgs(config.args)}`, cwd, env }
-    }
-    case 'shell': {
-      return { cmd: `${config.command ?? 'echo "no command"'}${escapeArgs(config.args)}`, cwd, env }
-    }
-    case 'wsl': {
-      return {
-        shell: 'wsl.exe',
-        shellArgs: [],
-        cmd: `${config.command ?? 'echo "no command"'}${escapeArgs(config.args)}`,
-        cwd,
-        env,
-      }
-    }
+    case 'npm':
+      return `npm run ${shellEscape(config.npmScript ?? 'dev')}${args && ` --${args}`}`
+    case 'node':
+      return `node ${shellEscape(config.nodeFile ?? 'index.js')}${args}`
+    case 'shell':
+    case 'wsl':
+      return `${config.command ?? 'echo "no command"'}${args}`
     case 'aether': {
-      const file = shellEscape(config.aetherFile ?? 'main.aether')
-      const baseName = shellEscape(
-        (config.aetherFile ?? 'main.aether').replace(/\.aether$/, '').split('/').pop() ?? 'aether_main'
-      )
-      const compiler = shellEscape(sdk?.aetherccPath || 'aethercc')
-      const rtLib = shellEscape(sdk?.runtimeLibPath || '$HOME/work/aether-rt/build')
-      const linker = shellEscape(sdk?.clangPath || 'clang')
-      const compileAndRun = [
-        `${compiler} ${file} --emit-obj -o build/${baseName}.o`,
-        `${linker} build/${baseName}.o -L${rtLib} -laether-rt -o build/${baseName}`,
-        `./build/${baseName}${escapeArgs(config.args)}`,
-      ].join(' && ')
-      return { shell: 'wsl.exe', shellArgs: [], cmd: `mkdir -p build && ${compileAndRun}`, cwd, env }
+      const source = config.aetherFile ?? 'main.aether'
+      const file = shellEscape(source.startsWith('-') ? `./${source}` : source)
+      const program = `"$d"/${shellEscape(source.replace(/\.aether$/, '').split('/').pop() || 'main')}`
+      const compiler = shellEscape(sdk?.aetherccPath || DEFAULT_SDK.aetherccPath)
+      // aethercc links the program itself, and finds the runtime unless told where it is.
+      const runtime = sdk?.runtimeLibPath?.trim()
+      const library = runtime && runtime !== DEFAULT_SDK.runtimeLibPath ? ` -L ${shellEscape(runtime)}` : ''
+      // The program is built outside the workspace, and removed however the run ends.
+      return [
+        'd=$(mktemp -d) || exit 1',
+        `trap 'rm -rf "$d"' EXIT`,
+        `trap 'exit 129' HUP`,
+        `trap 'exit 130' INT`,
+        `trap 'exit 143' TERM`,
+        `${compiler} ${file}${library} -o ${program} && ${program}${args}`,
+      ].join('\n')
     }
     case 'wind': {
       const windExe = shellEscape((project?.windPath?.trim() || DEFAULT_WIND_PATH).trim() || DEFAULT_WIND_PATH)
@@ -112,20 +128,17 @@ export function resolveCommand(config: RunConfiguration, workspaceRoot: string |
       } else if (config.args?.length) {
         for (const a of config.args) parts.push(shellEscape(a))
       }
-      return { shell: 'wsl.exe', shellArgs: [], cmd: parts.join(' '), cwd, env }
+      return parts.join(' ')
     }
     case 'cmake': {
       const buildDir = shellEscape(config.cmakeBuildDir ?? 'build')
       const target = config.cmakeTarget ? ` --target ${shellEscape(config.cmakeTarget)}` : ''
-      return { cmd: `cmake --build ${buildDir}${target}${escapeArgs(config.args)}`, cwd, env }
+      return `cmake --build ${buildDir}${target}${args}`
     }
-    case 'python': {
-      const module = config.pythonModule ?? 'main.py'
-      const argsStr = config.args?.length ? ` ${config.args.join(' ')}` : ''
-      return { cmd: `python3 ${module}${argsStr}`, cwd, env }
-    }
+    case 'python':
+      return `${isWindows() && shellEscape === windowsQuote ? 'python' : 'python3'} ${config.pythonModule ?? 'main.py'}${args}`
     default:
-      return { cmd: 'echo "unknown config type"', cwd, env }
+      return 'echo "unknown config type"'
   }
 }
 
@@ -144,9 +157,22 @@ function getPty() {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Writes what the user typed, since programs read the disk. Returns the files that failed. */
+async function saveUnsavedFiles(): Promise<string[]> {
+  const { useEditorStore } = await import('../state/editorStore')
+  flushPendingEdits()
+  const failed: string[] = []
+  for (const fileId of Object.keys(useEditorStore.getState().unsavedFiles)) {
+    if (!(await useEditorStore.getState().saveFileToDisk(fileId))) failed.push(fileId)
+  }
+  return failed
+}
+
+const isActive = (instance: RunInstance | undefined) =>
+  instance?.state === 'starting' || instance?.state === 'running' || instance?.state === 'stopping'
+
 /**
- * Launch a configuration. Returns the created RunInstance id.
- * Runs the optional `beforeLaunch` command synchronously (via echo) before the main process.
+ * Launch a configuration, after its optional `beforeLaunch` command. Returns the RunInstance id.
  */
 export async function launchConfig(
   config: RunConfiguration,
@@ -159,6 +185,7 @@ export async function launchConfig(
     id: instanceId,
     configId: config.id,
     configName: config.name,
+    config,
     state: 'starting',
     startedAt: nowIso(),
     outputLines: [],
@@ -167,100 +194,88 @@ export async function launchConfig(
   store.addInstance(instance)
   store.ensureRunTab(instance)
 
-  // Update lastRunAt on the configuration
-  store.updateConfig(config.id, { lastRunAt: nowIso() })
+  // A quick run is not in the list, and must not write launch.json.
+  if (store.configurations.some((c) => c.id === config.id)) store.updateConfig(config.id, { lastRunAt: nowIso() })
 
-  const pty = getPty()
-  if (!pty) {
-    store.updateInstance(instanceId, {
-      state: 'error',
-      finishedAt: nowIso(),
-    })
-    store.appendOutput(instanceId, '[PTY unavailable — Electron required to run processes]\r\n')
+  const fail = (message: string) => {
+    store.appendOutput(instanceId, `[${message}]\r\n`)
+    store.updateInstance(instanceId, { state: 'error', finishedAt: nowIso() })
     return instanceId
   }
 
+  const pty = getPty()
+  if (!pty) return fail('PTY unavailable — Electron required to run processes')
+  if (!workspaceRoot && (config.type === 'aether' || config.type === 'wind')) return fail('Open a folder first')
+
+  let unsubData: (() => void) | undefined
+  let unsubExit: (() => void) | undefined
   try {
-    // Read SDK from project settings for Aether configs
+    const failed = await saveUnsavedFiles()
+    if (failed.length > 0) return fail(`Not started: could not save ${failed.join(', ')}`)
+
     const { useEditorStore } = await import('../state/editorStore')
-    const projectSettings = useEditorStore.getState().projectSettings ?? null
-    const resolved = resolveCommand(config, workspaceRoot, projectSettings)
+    const { projectSettings, remoteConnection } = useEditorStore.getState()
+    const remote = remoteConnection?.type === 'wsl' && remoteConnection.status === 'connected' ? remoteConnection : null
+    const { cmd, cwd, env, wsl } = resolveCommand(config, workspaceRoot, projectSettings ?? null, remote !== null)
 
-    // Determine shell and initial command to inject
-    let shellExe: string | undefined = resolved.shell
-    let shellArgs: string[] = resolved.shellArgs ?? []
+    // Stopped while the files were being saved.
+    if (useRunStore.getState().instances[instanceId]?.state !== 'starting') return instanceId
 
-    // For WSL and aether configs, attach the connected distro
-    if (config.type === 'wsl' || config.type === 'aether' || config.type === 'wind') {
-      const conn = useEditorStore.getState().remoteConnection
-      if (conn?.type === 'wsl' && conn.distro) {
-        shellExe = 'wsl.exe'
-        shellArgs = ['-d', conn.distro]
-      }
-    }
-
-    const ptyId = await pty.create({
-      shell: shellExe,
-      args: shellArgs,
-      cwd: resolved.cwd,
-      env: { ...resolved.env, TERM: 'xterm-256color' },
-    })
-
-    store.updateInstance(instanceId, { ptyId, state: 'running' })
-
-    // Subscribe to output
-    const unsubData = pty.onData(ptyId, (data: string) => {
-      store.appendOutput(instanceId, data)
-    })
-
-    const unsubExit = pty.onExit(ptyId, (code: number) => {
-      store.updateInstance(instanceId, {
-        state: code === 0 ? 'stopped' : 'error',
-        exitCode: code,
-        finishedAt: nowIso(),
-      })
+    // Listening first: a short program may end before `create` answers.
+    unsubData = pty.onData(instanceId, (data) => store.appendOutput(instanceId, data))
+    unsubExit = pty.onExit(instanceId, (code) => {
       unsubData?.()
       unsubExit?.()
+      const stopped = useRunStore.getState().instances[instanceId]?.state === 'stopping'
+      store.appendOutput(instanceId, stopped ? '\r\n[Stopped]\r\n' : `\r\n[Ended with code ${code}]\r\n`)
+      store.updateInstance(instanceId, {
+        state: stopped || code === 0 ? 'stopped' : 'error',
+        exitCode: stopped ? null : code,
+        finishedAt: nowIso(),
+      })
     })
-
-    // Run beforeLaunch then the real command
-    if (config.beforeLaunch) {
-      pty.write(ptyId, `${config.beforeLaunch}\n`)
-    }
-    pty.write(ptyId, `${resolved.cmd}\n`)
-
+    store.updateInstance(instanceId, { ptyId: instanceId, state: 'running' })
+    await pty.create({ id: instanceId, command: cmd, cwd, env, wsl: wsl ? { distro: remote?.distro } : undefined })
+    // `create` had not registered the program yet if Stop came before.
+    if (useRunStore.getState().instances[instanceId]?.state === 'stopping') pty.kill(instanceId)
     return instanceId
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    store.updateInstance(instanceId, {
-      state: 'error',
-      finishedAt: nowIso(),
-      outputLines: [`[Launch failed: ${msg}]`],
-    })
-    return instanceId
+    unsubData?.()
+    unsubExit?.()
+    return fail(`Launch failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
 /**
- * Stop a running instance gracefully (kills the underlying PTY).
+ * Stop a running instance. Its state becomes `stopped` when the program has really ended.
  */
 export function stopInstance(instanceId: string): void {
   const store = useRunStore.getState()
   const instance = store.instances[instanceId]
-  if (!instance || !instance.ptyId) return
-
-  const pty = getPty()
-  if (pty) {
-    try {
-      pty.kill(instance.ptyId)
-    } catch {
-      // ignore already-exited
-    }
+  if (!isActive(instance)) return
+  if (!instance.ptyId) {
+    store.updateInstance(instanceId, { state: 'stopped', finishedAt: nowIso() })
+    return
   }
+  store.updateInstance(instanceId, { state: 'stopping' })
+  getPty()?.kill(instance.ptyId)
+}
 
-  store.updateInstance(instanceId, {
-    state: 'stopped',
-    finishedAt: nowIso(),
+const RESTART_WAIT_MS = 5000
+
+/** Waits for the program to end, so that a restart finds its port or its files free. */
+function whenEnded(instanceId: string): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+      resolve()
+    }
+    const timer = window.setTimeout(done, RESTART_WAIT_MS)
+    const unsubscribe = useRunStore.subscribe((s) => {
+      if (!isActive(s.instances[instanceId])) done()
+    })
+    if (!isActive(useRunStore.getState().instances[instanceId])) done()
   })
 }
 
@@ -272,12 +287,14 @@ export async function restartInstance(instanceId: string): Promise<string> {
   const instance = store.instances[instanceId]
   if (!instance) return instanceId
 
-  if (instance.state === 'running' || instance.state === 'starting') {
-    stopInstance(instanceId)
-  }
-
-  const config = store.configurations.find((c) => c.id === instance.configId)
+  // The saved configuration may have been edited since; a quick run has none.
+  const config = store.configurations.find((c) => c.id === instance.configId) ?? instance.config
   if (!config) return instanceId
+
+  if (isActive(instance)) {
+    stopInstance(instanceId)
+    await whenEnded(instanceId)
+  }
 
   const { useEditorStore } = await import('../state/editorStore')
   const workspaceRoot = useEditorStore.getState().workspaceRootPath
@@ -301,25 +318,27 @@ export async function launchSelected(): Promise<string | null> {
 }
 
 /**
- * Launch the currently active .aether file (compile + run).
- * Creates a temporary configuration without persisting it.
+ * Launch the active .aether file: with `wind run` if it belongs to a package, else alone.
+ * Nothing is added to the saved configurations.
  */
 export async function launchActiveFile(): Promise<string | null> {
   const { useEditorStore } = await import('../state/editorStore')
-  const { activeFileId, workspaceRootPath, workspaceHasWindToml } = useEditorStore.getState()
+  const { activeFileId, workspaceRootPath, files } = useEditorStore.getState()
   if (!activeFileId || !activeFileId.endsWith('.aether')) return null
 
-  if (workspaceHasWindToml) {
-    return launchWindQuick('run')
-  }
-
-  const baseName = activeFileId.replace(/\.aether$/, '').split('/').pop() ?? 'main'
-  const tempConfig: RunConfiguration = {
-    id: `temp-${Date.now()}`,
-    name: `Run: ${baseName}.aether`,
-    type: 'aether',
-    aetherFile: activeFileId,
-  }
+  const name = activeFileId.split('/').pop() ?? activeFileId
+  const target = windTargetOf(files, activeFileId)
+  const tempConfig: RunConfiguration = target
+    ? {
+        id: `temp-${Date.now()}`,
+        name: `Run: ${target.name}`,
+        type: 'wind',
+        windCommand: 'run',
+        cwd: target.folder || undefined,
+        windManifest: 'Wind.toml',
+        windBin: target.bin,
+      }
+    : { id: `temp-${Date.now()}`, name: `Run: ${name}`, type: 'aether', aetherFile: activeFileId }
 
   return launchConfig(tempConfig, workspaceRootPath)
 }

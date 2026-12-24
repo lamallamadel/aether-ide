@@ -85,8 +85,8 @@ export function RunToolbar() {
 
   return (
     <div className="flex items-center gap-1 px-2 shrink-0">
-      {/* wind run (Wind.toml workspace) */}
-      {workspaceHasWindToml && (
+      {/* wind run, when no Aether file tells which package to run */}
+      {workspaceHasWindToml && !isAetherFile && (
         <button
           type="button"
           title="wind run"
@@ -97,8 +97,8 @@ export function RunToolbar() {
           <span className="truncate max-w-[72px]">Wind run</span>
         </button>
       )}
-      {/* Run Active .aether File (direct aethercc when no Wind.toml) */}
-      {isAetherFile && !workspaceHasWindToml && (
+      {/* Run the active .aether file, or its package */}
+      {isAetherFile && (
         <button
           type="button"
           title={`Run ${activeFileId}`}

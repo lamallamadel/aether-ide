@@ -258,9 +258,12 @@ export function RunPanel({ embedded = false }: { embedded?: boolean }) {
     useShallow((s) => ({ terminalSessionId: s.terminalSessionId, newTerminal: s.newTerminal }))
   )
 
-  // Keep terminal tab in sync with editorStore terminalSessionId
+  // A new terminal comes to the front. Opening the panel does not: it may open to show a run.
+  const shownSession = useRef(terminalSessionId)
   useEffect(() => {
-    ensureTerminalTab(terminalSessionId)
+    const isNew = shownSession.current !== terminalSessionId
+    shownSession.current = terminalSessionId
+    if (isNew || useRunStore.getState().bottomTabs.length === 0) ensureTerminalTab(terminalSessionId)
   }, [terminalSessionId, ensureTerminalTab])
 
   const handleNewTerminal = useCallback(() => {

@@ -13,7 +13,18 @@ export type RemoteConnectionStatus = 'disconnected' | 'connecting' | 'connected'
 
 /** PTY session surface exposed by preload. */
 export interface PtyBridge {
-  create: (options: { shell?: string; args?: string[]; cwd?: string; env?: Record<string, string> }) => Promise<string>
+  create: (options: {
+    /** Chosen by the page to listen before the first output. */
+    id?: string
+    /** Runs this command and ends with its exit code, instead of opening a shell. */
+    command?: string
+    /** With `command`, on Windows: run it in WSL. */
+    wsl?: { distro?: string }
+    shell?: string
+    args?: string[]
+    cwd?: string
+    env?: Record<string, string>
+  }) => Promise<string>
   write: (ptyId: string, data: string) => void
   resize: (ptyId: string, cols: number, rows: number) => void
   kill: (ptyId: string) => void

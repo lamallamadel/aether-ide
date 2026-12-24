@@ -13,7 +13,7 @@ export type RunConfigType =
   | 'node'      // node <file>
   | 'shell'     // shell command
   | 'wsl'       // shell command inside connected WSL distro
-  | 'aether'    // compile + run .aether file via aethercc in WSL
+  | 'aether'    // compile + run .aether file via aethercc (in WSL on Windows)
   | 'wind'      // aether-wind (cargo-like): build, run, check, test, …
   | 'cmake'     // cmake --build (for aether-lang/core/rt)
   | 'python'    // python3 script or module
@@ -77,14 +77,17 @@ export interface RunInstance {
   id: string
   configId: string
   configName: string
+  /** What was launched: a quick run has no saved configuration. */
+  config?: RunConfiguration
   state: RunInstanceState
   startedAt: string
   finishedAt?: string
   exitCode?: number | null
   /** PTY session id assigned by ptyManager */
   ptyId?: string
-  /** Output lines buffer (used when no dedicated xterm panel is open) */
+  /** Pieces of terminal output, as received. The oldest are dropped. */
   outputLines: string[]
+  droppedPieces?: number
 }
 
 // ---------------------------------------------------------------------------
