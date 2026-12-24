@@ -29,6 +29,21 @@ it('creates a folder, and refuses one that exists', async () => {
   expect(await change({ op: 'createFolder', path: 'no/parent' })).toMatchObject({ ok: false, reason: 'failed' })
 })
 
+it('creates an empty file, and never empties one that exists', async () => {
+  expect(await change({ op: 'createFile', path: 'src/n é.txt' })).toEqual({ ok: true })
+  expect(readFileSync(at('src/n é.txt'), 'utf8')).toBe('')
+  expect(await change({ op: 'createFile', path: 'src/a.txt' })).toMatchObject({ ok: false, reason: 'exists' })
+  expect(readFileSync(at('src/a.txt'), 'utf8')).toBe('a')
+})
+
+it('moves to another folder, but not a folder into itself', async () => {
+  expect(await change({ op: 'rename', path: 'src/deep', to: 'deep' })).toEqual({ ok: true })
+  expect(readFileSync(at('deep/c.txt'), 'utf8')).toBe('c')
+  expect(await change({ op: 'rename', path: 'src/a.txt', to: 'none/a.txt' })).toMatchObject({ ok: false, reason: 'failed' })
+  expect(await change({ op: 'rename', path: 'src', to: 'src/in' })).toMatchObject({ ok: false, error: expect.stringContaining('itself') })
+  expect(existsSync(at('src/a.txt'))).toBe(true)
+})
+
 it('renames files and folders, and never replaces another one', async () => {
   expect(await change({ op: 'rename', path: 'src/a.txt', to: 'src/b.txt' })).toMatchObject({ ok: false, reason: 'exists' })
   expect(readFileSync(at('src/b.txt'), 'utf8')).toBe('b')

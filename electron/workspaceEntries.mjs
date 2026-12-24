@@ -1,4 +1,4 @@
-/** Creates, renames and deletes what the explorer shows, for local folders and WSL (UNC paths). */
+/** Creates, renames, moves and deletes what the explorer shows, for local folders and WSL (UNC paths). */
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -26,7 +26,7 @@ const failure = (reason, error) => ({ ok: false, reason, error })
 const exists = (file) => failure('exists', `"${path.basename(file)}" already exists.`)
 
 /**
- * @param {{ op: 'createFolder' | 'rename' | 'delete', root: string, path: string, to?: string,
+ * @param {{ op: 'createFolder' | 'createFile' | 'rename' | 'delete', root: string, path: string, to?: string,
  *   permanent?: boolean, distro?: string, linuxRoot?: string }} request
  * @param {{ trash: (file: string) => Promise<void>, wslCommand?: string }} system
  * @returns {Promise<{ ok: true } | { ok: false, reason: 'exists' | 'missing' | 'noTrash' | 'failed', error: string }>}
@@ -35,10 +35,11 @@ export async function changeEntry(request, { trash, wslCommand = 'wsl.exe' }) {
   try {
     const full = resolveEntry(request.root, request.path)
 
-    if (request.op === 'createFolder') {
-      // Not recursive: that would accept a folder that is already there.
+    if (request.op === 'createFolder' || request.op === 'createFile') {
+      // Neither accepts what is already there: mkdir is not recursive, `wx` needs a new file.
       try {
-        await fs.mkdir(full)
+        if (request.op === 'createFile') await fs.writeFile(full, '', { flag: 'wx' })
+        else await fs.mkdir(full)
       } catch (err) {
         if (err.code === 'EEXIST') return exists(full)
         throw err
@@ -51,6 +52,7 @@ export async function changeEntry(request, { trash, wslCommand = 'wsl.exe' }) {
 
     if (request.op === 'rename') {
       const target = resolveEntry(request.root, request.to)
+      if (target.startsWith(full + path.sep)) return failure('failed', 'A folder cannot be moved into itself.')
       // rename() replaces a file without a word. The same entry under another
       // name is a change of case on a disk that ignores case.
       const there = await statOrNull(target)

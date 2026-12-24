@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronRight, FileText, Code2, Braces, Box, Image as ImageIcon, ListTree, Sparkles, FolderPlus } from 'lucide-react'
-import { memo, type KeyboardEvent, type MouseEvent } from 'react'
+import { ChevronDown, ChevronRight, FileText, Code2, Braces, Box, Image as ImageIcon, ListTree, Sparkles, FilePlus, FolderPlus } from 'lucide-react'
+import { memo, useEffect, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import type { FileNode, FileType } from '../domain/fileNode'
 import { useEditorStore } from '../state/editorStore'
 import { useShallow } from 'zustand/react/shallow'
@@ -7,7 +7,7 @@ import { ExtensionSidebar } from './extensions/ExtensionSidebar'
 import { RunSidebar } from './run/RunSidebar'
 import { ExplorerMenu } from './explorer/ExplorerMenu'
 import { NameInput } from './explorer/NameInput'
-import { removeEntry, startNewFolder, startRename, useExplorerUi } from './explorer/explorerUi'
+import { canDrop, dropInto, ENTRY_DRAG_TYPE, removeEntry, startNew, startRename, useExplorerUi } from './explorer/explorerUi'
 
 function FileIcon({ name, type, isActive }: { name: string; type: FileType; isActive: boolean }) {
   const iconColor = isActive ? 'rgb(var(--color-primary-400))' : undefined
@@ -64,9 +64,44 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
     useExplorerUi.getState().setMenu({ id: node.id, x: e.clientX, y: e.clientY })
   }
 
+  // On a file, what is dragged goes next to it.
+  const dropId = node.type === 'folder' ? node.id : (node.parentId ?? 'root')
+  const isDropFolder = useExplorerUi((s) => s.dropFolder === node.id)
+  const drag = {
+    draggable: node.id !== 'root' && editing !== 'rename',
+    onDragStart: (e: DragEvent) => {
+      e.dataTransfer.setData(ENTRY_DRAG_TYPE, node.id)
+      e.dataTransfer.effectAllowed = 'move'
+      useExplorerUi.setState({ dragged: node.id })
+    },
+    onDragEnd: () => useExplorerUi.setState({ dragged: null, dropFolder: null }),
+    onDragOver: (e: DragEvent) => {
+      const allowed = canDrop(dropId)
+      if (allowed) {
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+      }
+      const dropFolder = allowed ? dropId : null
+      if (useExplorerUi.getState().dropFolder !== dropFolder) useExplorerUi.setState({ dropFolder })
+    },
+    onDrop: (e: DragEvent) => {
+      e.preventDefault()
+      void dropInto(dropId)
+    },
+  }
+
+  // A closed folder opens when something is held over it.
+  const opensSoon = isDropFolder && !node.isOpen
+  useEffect(() => {
+    if (!opensSoon) return
+    const timer = window.setTimeout(() => toggleFolder(node.id), 700)
+    return () => window.clearTimeout(timer)
+  }, [opensSoon, node.id, toggleFolder])
+
   return (
     <div className="select-none">
         <div
+          {...drag}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
           onContextMenu={handleContextMenu}
@@ -81,6 +116,7 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
           style={{
             paddingLeft: `${level * 12 + 12}px`,
             backgroundColor: isActive ? 'rgb(var(--color-primary-600) / 0.2)' : undefined,
+            boxShadow: isDropFolder ? 'inset 0 0 0 1px rgb(var(--color-primary-400))' : undefined,
             color: isActive ? 'rgb(var(--color-primary-100))' : undefined,
           }}
         >
@@ -95,12 +131,12 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
       </div>
       {node.type === 'folder' && node.isOpen && node.children && (
         <div>
-          {editing === 'newFolder' && (
+          {(editing === 'newFolder' || editing === 'newFile') && (
             <div className="flex items-start py-1 pr-2" style={{ paddingLeft: `${(level + 1) * 12 + 30}px` }}>
               <span className="mr-2 mt-0.5">
-                <FileIcon name="" type="folder" isActive={false} />
+                <FileIcon name="" type={editing === 'newFile' ? 'file' : 'folder'} isActive={false} />
               </span>
-              <NameInput kind="newFolder" id={node.id} />
+              <NameInput key={editing} kind={editing} id={node.id} />
             </div>
           )}
           {node.children.map((child) => (
@@ -180,15 +216,18 @@ export function Sidebar() {
     <div className="w-64 h-full bg-[#111111] border-r border-white/5 flex flex-col shrink-0 min-h-0">
       <div className="h-9 flex items-center px-4 text-xs font-bold tracking-wider text-gray-500 uppercase border-b border-white/5 shrink-0">
         <span className="flex-1">Explorer</span>
-        <button
-          type="button"
-          className="p-1 rounded hover:bg-white/10 hover:text-gray-200"
-          title="New Folder"
-          aria-label="New Folder"
-          onClick={() => startNewFolder('root')}
-        >
-          <FolderPlus size={14} />
-        </button>
+        {([['newFile', 'New File', FilePlus], ['newFolder', 'New Folder', FolderPlus]] as const).map(([kind, label, Icon]) => (
+          <button
+            key={kind}
+            type="button"
+            className="p-1 rounded hover:bg-white/10 hover:text-gray-200"
+            title={label}
+            aria-label={label}
+            onClick={() => startNew(kind, 'root')}
+          >
+            <Icon size={14} />
+          </button>
+        ))}
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto py-2 custom-scrollbar">
         {files.map((node) => (

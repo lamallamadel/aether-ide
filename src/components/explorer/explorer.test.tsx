@@ -82,6 +82,46 @@ it('creates a folder next to the file that was clicked', async () => {
   expect(changeEntry).toHaveBeenCalledWith(expect.objectContaining({ op: 'createFolder', path: 'src/deep' }))
 })
 
+it('creates a file in a folder and opens it', async () => {
+  render(<Sidebar />)
+  await choose('src', /New File/)
+  const input = screen.getByRole('textbox', { name: 'File name' })
+  await userEvent.type(input, 'a.aether{Enter}')
+  expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
+  await userEvent.clear(input)
+  await userEvent.type(input, 'new.aether{Enter}')
+  await waitFor(() => expect(store().activeFileId).toBe('src/new.aether'))
+  expect(changeEntry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'createFile', path: 'src/new.aether' }))
+  expect(store().findNode('src/new.aether')).toMatchObject({ language: 'aether', content: '', parentId: 'src' })
+})
+
+it('moves what is dropped on a folder, or on a file next to it', async () => {
+  const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+  const drag = (from: string, to: string) => {
+    fireEvent.dragStart(row(from), { dataTransfer })
+    const allowed = !fireEvent.dragOver(row(to), { dataTransfer })
+    fireEvent.drop(row(to), { dataTransfer })
+    return allowed
+  }
+  render(<Sidebar />)
+  expect(drag('src', 'src/a.aether')).toBe(false) // into itself
+  expect(drag('src/a.aether', 'src/b.ts')).toBe(false) // already there
+  expect(changeEntry).not.toHaveBeenCalled()
+
+  expect(drag('src/a.aether', 'src2.md')).toBe(true)
+  await waitFor(() => expect(store().activeFileId).toBe('a.aether'))
+  expect(store().unsavedFiles).toEqual({ 'a.aether': 'old' })
+  expect(store().findNode('a.aether')).toMatchObject({ parentId: 'root', content: 'one' })
+  expect(drag('a.aether', 'src')).toBe(true)
+  await waitFor(() => expect(store().activeFileId).toBe('src/a.aether'))
+
+  changeEntry.mockResolvedValueOnce({ ok: false, reason: 'exists', error: '"src2.md" already exists.' })
+  drag('src2.md', 'src')
+  await waitFor(() => expect(store().announcement).toContain('already exists'))
+  expect(store().findNode('src2.md')).not.toBeNull()
+  expect(await store().moveEntry('src', 'src')).toContain('itself')
+})
+
 it('deletes only after a yes, and closes the files that are gone', async () => {
   render(<Sidebar />)
   confirm.mockReturnValueOnce(false)
@@ -101,7 +141,7 @@ it('deletes only after a yes, and closes the files that are gone', async () => {
 it('refuses to touch the sample project and the open folder', async () => {
   render(<Sidebar />)
   fireEvent.contextMenu(row('root'))
-  expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+  expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New File…', 'New Folder…'])
   expect(await store().deleteEntry('root')).not.toBeNull()
   useEditorStore.setState({ workspaceRootPath: null })
   await userEvent.click(screen.getByRole('button', { name: 'New Folder' }))

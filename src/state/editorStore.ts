@@ -225,7 +225,10 @@ export interface EditorState {
   hasFileHandle: (fileId: string) => boolean
   /** Each returns what went wrong, or null. */
   createFolder: (parentId: string, name: string) => Promise<string | null>
+  /** The new file is opened. */
+  createFile: (parentId: string, name: string) => Promise<string | null>
   renameEntry: (id: string, name: string) => Promise<string | null>
+  moveEntry: (id: string, folderId: string) => Promise<string | null>
   /** Asks first. */
   deleteEntry: (id: string) => Promise<string | null>
   /** Exécute une commande sur l'éditeur actif. Retourne false si aucune vue ou commande non dispo. */
@@ -502,6 +505,80 @@ const rekeyAll = (state: EditorState, newId: (id: string) => string | null) => {
     worktreeChanges,
     openFiles: state.openFiles.flatMap((id) => newId(id) ?? []),
   }
+}
+
+const pathIn = (folderId: string, name: string) => (folderId === 'root' ? name : `${folderId}/${name}`)
+
+type Get = () => EditorState
+type Set = (change: (state: EditorState) => Partial<EditorState>) => void
+
+async function createEntry(get: Get, set: Set, type: 'file' | 'folder', parentId: string, text: string): Promise<string | null> {
+  const before = get()
+  const place = placeOf(before)
+  if (!place) return NO_FOLDER
+  const checked = checkedName(before, text)
+  if ('error' in checked) return checked.error
+  const { name } = checked
+  const id = pathIn(parentId, name)
+  // Also a file that is not saved yet, which the disk does not know.
+  if (findNode(before.files, id)) return `"${name}" already exists.`
+  const result = await changeEntry(place, { op: type === 'file' ? 'createFile' : 'createFolder', path: id })
+  if (get().workspaceEpoch !== before.workspaceEpoch) return null
+  if (!result.ok) return result.error
+  const node: FileNode =
+    type === 'file'
+      ? { id, name, type, parentId, language: languageForName(name), content: '' }
+      : { id, name, type, parentId, isOpen: true, children: [] }
+  set((state) => {
+    const files = insertNode(state.files, parentId, node)
+    return {
+      files,
+      fileHandles: { ...state.fileHandles, ...result.fileHandles },
+      workspaceHasWindToml: treeHasWindToml(files),
+    }
+  })
+  if (type === 'file') get().openFile(id)
+  return null
+}
+
+/** Gives a file or a folder the path `to`: another name, or another folder. */
+async function relocate(get: Get, set: Set, id: string, to: string): Promise<string | null> {
+  const before = get()
+  const place = placeOf(before)
+  if (!place) return NO_FOLDER
+  if (to === id) return null
+  const name = to.slice(to.lastIndexOf('/') + 1)
+  // Also a file that is not saved yet, which the disk does not know.
+  if (findNode(before.files, to) && to.toLowerCase() !== id.toLowerCase()) return `"${name}" already exists.`
+  const result = await changeEntry(place, { op: 'rename', path: id, to })
+  if (get().workspaceEpoch !== before.workspaceEpoch) return null
+  // A new file that was never saved is only here: Save will write it at its new place.
+  const onlyHere = !result.ok && result.reason === 'missing' && findNode(get().files, id)?.type === 'file'
+  if (!result.ok && !onlyHere) return result.error
+
+  const newId = (fileId: string) => movedId(fileId, id, to)
+  flushPendingEdits()
+  moveEditorSessions(newId)
+  set((state) => {
+    const node = findNode(state.files, id)
+    if (!node) return state
+    const moved = moveNode(node, id, to, languageForName)
+    const files = insertNode(removeFileNodeById(state.files, id), moved.parentId ?? 'root', moved)
+    const records = rekeyAll(state, newId)
+    const copied = result.ok ? result.fileHandles : undefined
+    if (copied) {
+      for (const fileId of Object.keys(records.fileHandles)) {
+        if (copied[fileId]) records.fileHandles[fileId] = copied[fileId]
+      }
+    }
+    return {
+      ...records,
+      files,
+      activeFileId: state.activeFileId && newId(state.activeFileId),
+      workspaceHasWindToml: treeHasWindToml(files),
+    }
+  })
+  return null
 }
 
 const TOO_MANY_FILES = 'This folder is too large: some files are missing here and in the search.'
@@ -1170,61 +1247,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return false
   },
 
-  createFolder: async (parentId, text) => {
-    const before = get()
-    const place = placeOf(before)
-    if (!place) return NO_FOLDER
-    const checked = checkedName(before, text)
-    if ('error' in checked) return checked.error
-    const id = parentId === 'root' ? checked.name : `${parentId}/${checked.name}`
-    const result = await changeEntry(place, { op: 'createFolder', path: id })
-    if (get().workspaceEpoch !== before.workspaceEpoch) return null
-    if (!result.ok) return result.error
-    set((state) => ({
-      files: insertNode(state.files, parentId, { id, name: checked.name, type: 'folder', isOpen: true, parentId, children: [] }),
-    }))
-    return null
-  },
+  createFolder: (parentId, text) => createEntry(get, set, 'folder', parentId, text),
+  createFile: (parentId, text) => createEntry(get, set, 'file', parentId, text),
 
   renameEntry: async (id, text) => {
-    const before = get()
-    const place = placeOf(before)
-    if (!place || id === 'root') return NO_FOLDER
-    const checked = checkedName(before, text)
+    if (!placeOf(get()) || id === 'root') return NO_FOLDER
+    const checked = checkedName(get(), text)
     if ('error' in checked) return checked.error
-    const to = id.slice(0, id.lastIndexOf('/') + 1) + checked.name
-    if (to === id) return null
-    // Also a file that is not saved yet, which the disk does not know.
-    if (findNode(before.files, to) && to.toLowerCase() !== id.toLowerCase()) return `"${checked.name}" already exists.`
-    const result = await changeEntry(place, { op: 'rename', path: id, to })
-    if (get().workspaceEpoch !== before.workspaceEpoch) return null
-    // A new file that was never saved is only here: Save will write it under its new name.
-    const onlyHere = !result.ok && result.reason === 'missing' && findNode(get().files, id)?.type === 'file'
-    if (!result.ok && !onlyHere) return result.error
+    return relocate(get, set, id, id.slice(0, id.lastIndexOf('/') + 1) + checked.name)
+  },
 
-    const newId = (fileId: string) => movedId(fileId, id, to)
-    flushPendingEdits()
-    moveEditorSessions(newId)
-    set((state) => {
-      const node = findNode(state.files, id)
-      if (!node) return state
-      const moved = moveNode(node, id, to, languageForName)
-      const files = insertNode(removeFileNodeById(state.files, id), moved.parentId ?? 'root', moved)
-      const records = rekeyAll(state, newId)
-      const copied = result.ok ? result.fileHandles : undefined
-      if (copied) {
-        for (const fileId of Object.keys(records.fileHandles)) {
-          if (copied[fileId]) records.fileHandles[fileId] = copied[fileId]
-        }
-      }
-      return {
-        ...records,
-        files,
-        activeFileId: state.activeFileId && newId(state.activeFileId),
-        workspaceHasWindToml: treeHasWindToml(files),
-      }
-    })
-    return null
+  moveEntry: async (id, folderId) => {
+    if (!placeOf(get()) || id === 'root') return NO_FOLDER
+    if (isInside(folderId, id)) return 'A folder cannot be moved into itself.'
+    return relocate(get, set, id, pathIn(folderId, id.slice(id.lastIndexOf('/') + 1)))
   },
 
   deleteEntry: async (id) => {

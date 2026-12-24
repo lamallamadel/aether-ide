@@ -56,9 +56,9 @@ export interface AetherDesktopBridge {
   loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
-  /** Creates, renames or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
+  /** Creates, renames, moves or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
   changeEntry?: (request: {
-    op: 'createFolder' | 'rename' | 'delete'
+    op: 'createFolder' | 'createFile' | 'rename' | 'delete'
     root: string
     path: string
     to?: string

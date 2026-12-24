@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useEditorStore } from '../../state/editorStore'
-import { removeEntry, startNewFolder, startRename, useExplorerUi } from './explorerUi'
+import { removeEntry, startNew, startRename, useExplorerUi } from './explorerUi'
 
 /** The menu of a right click in the explorer. */
 export function ExplorerMenu() {
@@ -36,7 +36,8 @@ export function ExplorerMenu() {
   if (!node) return null
   const folderId = node.type === 'folder' ? node.id : (node.parentId ?? 'root')
   const items = [
-    { label: 'New Folder…', keys: '', run: () => startNewFolder(folderId) },
+    { label: 'New File…', keys: '', run: () => startNew('newFile', folderId) },
+    { label: 'New Folder…', keys: '', run: () => startNew('newFolder', folderId) },
     ...(node.id === 'root'
       ? []
       : [

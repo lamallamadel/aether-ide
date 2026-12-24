@@ -49,6 +49,16 @@ it('renames a folder by copying it before it removes the original', async () => 
   expect((handles['lib/in/b.txt'] as unknown as File_).data).toBe('b')
 })
 
+it('creates a file and moves entries between folders', async () => {
+  expect(await changeEntry(at(), { op: 'createFile', path: 'src/new.txt' })).toMatchObject({ ok: true, fileHandles: { 'src/new.txt': { name: 'new.txt' } } })
+  expect(await changeEntry(at(), { op: 'createFile', path: 'src/a.txt' })).toMatchObject({ reason: 'exists' })
+  expect(await changeEntry(at(), { op: 'rename', path: 'src/in', to: 'in' })).toMatchObject({ ok: true })
+  expect(await changeEntry(at(), { op: 'rename', path: 'src/a.txt', to: 'in/a.txt' })).toMatchObject({ ok: true })
+  expect(await changeEntry(at(), { op: 'rename', path: 'other', to: 'gone/other' })).toMatchObject({ ok: false, reason: 'failed' })
+  expect([...(await root.getDirectoryHandle('in')).entries.keys()].sort()).toEqual(['a.txt', 'b.txt'])
+  expect([...root.entries.keys()].sort()).toEqual(['in', 'other', 'src'])
+})
+
 it('keeps the original and removes the copy when a file cannot be copied', async () => {
   const src = await root.getDirectoryHandle('src')
   ;(await src.getFileHandle('a.txt')).broken = true
