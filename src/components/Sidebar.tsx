@@ -1,10 +1,13 @@
-import { ChevronDown, ChevronRight, FileText, Code2, Braces, Box, Image as ImageIcon, ListTree, Sparkles } from 'lucide-react'
-import { memo, type MouseEvent } from 'react'
+import { ChevronDown, ChevronRight, FileText, Code2, Braces, Box, Image as ImageIcon, ListTree, Sparkles, FolderPlus } from 'lucide-react'
+import { memo, type KeyboardEvent, type MouseEvent } from 'react'
 import type { FileNode, FileType } from '../domain/fileNode'
 import { useEditorStore } from '../state/editorStore'
 import { useShallow } from 'zustand/react/shallow'
 import { ExtensionSidebar } from './extensions/ExtensionSidebar'
 import { RunSidebar } from './run/RunSidebar'
+import { ExplorerMenu } from './explorer/ExplorerMenu'
+import { NameInput } from './explorer/NameInput'
+import { removeEntry, startNewFolder, startRename, useExplorerUi } from './explorer/explorerUi'
 
 function FileIcon({ name, type, isActive }: { name: string; type: FileType; isActive: boolean }) {
   const iconColor = isActive ? 'rgb(var(--color-primary-400))' : undefined
@@ -35,6 +38,7 @@ function FileIcon({ name, type, isActive }: { name: string; type: FileType; isAc
 
 const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: FileNode; level?: number }) {
   const isActive = useEditorStore((s) => s.activeFileId === node.id)
+  const editing = useExplorerUi((s) => (s.editing?.id === node.id ? s.editing.kind : null))
   const { toggleFolder, openFile } = useEditorStore.getState()
 
   const handleClick = (e: MouseEvent) => {
@@ -46,10 +50,28 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
     }
   }
 
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'F2') startRename(node.id)
+    else if (e.key === 'Delete') void removeEntry(node.id)
+    else if (e.key === 'Enter') e.currentTarget.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    else return
+    e.preventDefault()
+  }
+
+  const handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    useExplorerUi.getState().setMenu({ id: node.id, x: e.clientX, y: e.clientY })
+  }
+
   return (
     <div className="select-none">
         <div
           onClick={handleClick}
+          onKeyDown={handleKeyDown}
+          onContextMenu={handleContextMenu}
+          tabIndex={isActive || node.id === 'root' ? 0 : -1}
+          data-entry={node.id}
           onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = 'rgb(var(--color-primary-600) / 0.1)' }}
           onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = '' }}
           className={`
@@ -69,10 +91,18 @@ const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: Fil
         <span className="mr-2">
           <FileIcon name={node.name} type={node.type} isActive={isActive} />
         </span>
-        <span className="truncate">{node.name}</span>
+        {editing === 'rename' ? <NameInput kind="rename" id={node.id} initial={node.name} /> : <span className="truncate">{node.name}</span>}
       </div>
       {node.type === 'folder' && node.isOpen && node.children && (
         <div>
+          {editing === 'newFolder' && (
+            <div className="flex items-start py-1 pr-2" style={{ paddingLeft: `${(level + 1) * 12 + 30}px` }}>
+              <span className="mr-2 mt-0.5">
+                <FileIcon name="" type="folder" isActive={false} />
+              </span>
+              <NameInput kind="newFolder" id={node.id} />
+            </div>
+          )}
           {node.children.map((child) => (
             <FileTreeItem key={child.id} node={child} level={level + 1} />
           ))}
@@ -149,7 +179,16 @@ export function Sidebar() {
   return (
     <div className="w-64 h-full bg-[#111111] border-r border-white/5 flex flex-col shrink-0 min-h-0">
       <div className="h-9 flex items-center px-4 text-xs font-bold tracking-wider text-gray-500 uppercase border-b border-white/5 shrink-0">
-        Explorer
+        <span className="flex-1">Explorer</span>
+        <button
+          type="button"
+          className="p-1 rounded hover:bg-white/10 hover:text-gray-200"
+          title="New Folder"
+          aria-label="New Folder"
+          onClick={() => startNewFolder('root')}
+        >
+          <FolderPlus size={14} />
+        </button>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto py-2 custom-scrollbar">
         {files.map((node) => (
@@ -157,6 +196,7 @@ export function Sidebar() {
         ))}
       </div>
       <OutlinePanel />
+      <ExplorerMenu />
     </div>
   )
 }

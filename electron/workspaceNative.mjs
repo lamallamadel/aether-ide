@@ -17,7 +17,7 @@ export function isPathInsideWorkspace(resolvedRoot, resolvedFile) {
 export function resolveSafeUnderRoot(rootPath, relativePosix) {
   const root = path.resolve(rootPath)
   const rel = String(relativePosix).replaceAll('\\', '/')
-  if (!rel || rel.includes('..')) throw new Error('Invalid path')
+  if (!rel || rel.split('/').includes('..')) throw new Error('Invalid path')
   const full = path.join(root, ...rel.split('/').filter(Boolean))
   const resolved = path.resolve(full)
   if (!isPathInsideWorkspace(root, resolved)) throw new Error('Path outside workspace')

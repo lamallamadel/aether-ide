@@ -1,7 +1,7 @@
 /**
  * Processus principal Electron — charge l’UI Vite (dev) ou dist/index.html (prod).
  */
-import { app, BrowserWindow, Menu, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, Menu, ipcMain, dialog, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,8 @@ import {
 } from './workspaceNative.mjs'
 import { registerPtyHandlers, killAllPtySessions } from './ptyManager.mjs'
 import { registerWslDetectionHandlers } from './wslDetection.mjs'
-import { registerWslFileSystemHandlers } from './wslFileSystem.mjs'
+import { registerWslFileSystemHandlers, toUncPath } from './wslFileSystem.mjs'
+import { changeEntry } from './workspaceEntries.mjs'
 import { registerLspSpawnerHandlers, killAllLspSessions } from './lspSpawner.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -102,6 +103,15 @@ function registerIpcHandlers() {
     if (typeof rootPath !== 'string' || !rootPath.trim()) throw new Error('Invalid root path')
     if (typeof relativePath !== 'string' || !relativePath.trim()) throw new Error('Invalid relative path')
     return readTextUnderRoot(rootPath, relativePath)
+  })
+
+  ipcMain.handle('aether:change-entry', async (_event, request) => {
+    const { root, distro } = request ?? {}
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid root path')
+    if (typeof request.path !== 'string') throw new Error('Invalid path')
+    if (request.op === 'rename' && typeof request.to !== 'string') throw new Error('Invalid path')
+    const place = distro ? { root: toUncPath(distro, root), linuxRoot: root } : {}
+    return changeEntry({ ...request, ...place }, { trash: (file) => shell.trashItem(file) })
   })
 
   ipcMain.handle('aether:run-npm-script', async (event, rootPath, script) => {
