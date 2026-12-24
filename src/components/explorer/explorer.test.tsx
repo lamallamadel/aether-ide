@@ -21,7 +21,7 @@ beforeEach(() => {
   confirm.mockReset().mockReturnValue(true)
   vi.stubGlobal('confirm', confirm)
   window.aetherDesktop = { kind: 'electron', platform: 'linux', changeEntry, writeFileRelative: async () => undefined } as unknown as typeof window.aetherDesktop
-  useExplorerUi.setState({ editing: null, menu: null })
+  useExplorerUi.setState({ editing: null, menu: null, selected: new Set(), anchor: null, clipboard: { ids: [], cut: false }, dragged: [] })
   useRunStore.setState({ configurations: [] })
   useEditorStore.setState({
     files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [folder('src', [file('src/a.aether', 'one'), file('src/b.ts', 'two')]), file('src2.md')] }],
@@ -82,6 +82,151 @@ it('creates a folder next to the file that was clicked', async () => {
   expect(changeEntry).toHaveBeenCalledWith(expect.objectContaining({ op: 'createFolder', path: 'src/deep' }))
 })
 
+it('creates a file in a folder and opens it', async () => {
+  render(<Sidebar />)
+  await choose('src', /New File/)
+  const input = screen.getByRole('textbox', { name: 'File name' })
+  await userEvent.type(input, 'a.aether{Enter}')
+  expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
+  await userEvent.clear(input)
+  await userEvent.type(input, 'new.aether{Enter}')
+  await waitFor(() => expect(store().activeFileId).toBe('src/new.aether'))
+  expect(changeEntry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'createFile', path: 'src/new.aether' }))
+  expect(store().findNode('src/new.aether')).toMatchObject({ language: 'aether', content: '', parentId: 'src' })
+})
+
+it('moves what is dropped on a folder, or on a file next to it', async () => {
+  const dataTransfer = { setData: vi.fn(), types: [], effectAllowed: '', dropEffect: '' }
+  const drag = (from: string, to: string) => {
+    fireEvent.dragStart(row(from), { dataTransfer })
+    const allowed = !fireEvent.dragOver(row(to), { dataTransfer })
+    fireEvent.drop(row(to), { dataTransfer })
+    return allowed
+  }
+  render(<Sidebar />)
+  expect(drag('src', 'src/a.aether')).toBe(false) // into itself
+  expect(drag('src/a.aether', 'src/b.ts')).toBe(false) // already there
+  expect(changeEntry).not.toHaveBeenCalled()
+
+  expect(drag('src/a.aether', 'src2.md')).toBe(true)
+  await waitFor(() => expect(store().activeFileId).toBe('a.aether'))
+  expect(store().unsavedFiles).toEqual({ 'a.aether': 'old' })
+  expect(store().findNode('a.aether')).toMatchObject({ parentId: 'root', content: 'one' })
+  expect(drag('a.aether', 'src')).toBe(true)
+  await waitFor(() => expect(store().activeFileId).toBe('src/a.aether'))
+
+  changeEntry.mockResolvedValueOnce({ ok: false, reason: 'exists', error: '"src2.md" already exists.' })
+  drag('src2.md', 'src')
+  await waitFor(() => expect(store().announcement).toContain('already exists'))
+  expect(store().findNode('src2.md')).not.toBeNull()
+  expect(await store().moveEntries(['src'], 'src')).toEqual([])
+  expect(store().announcement).toContain('itself')
+})
+
+const selected = () => [...document.querySelectorAll<HTMLElement>('[aria-selected=true]')].map((r) => r.dataset.entry)
+
+it('moves several entries with the keyboard, and deletes them after one question', async () => {
+  render(<Sidebar />)
+  row('src/a.aether').focus()
+  await userEvent.keyboard('{ArrowDown}{ArrowUp}{Shift>}{ArrowDown}{/Shift}')
+  expect(selected()).toEqual(['src/a.aether', 'src/b.ts'])
+  await userEvent.keyboard('{Control>}x{/Control}')
+  expect(changeEntry).not.toHaveBeenCalled()
+  row('src2.md').focus()
+  await userEvent.keyboard('{Control>}v{/Control}')
+  await waitFor(() => expect(selected()).toEqual(['a.aether', 'b.ts']))
+  expect(store().activeFileId).toBe('a.aether')
+  await waitFor(() => expect(document.activeElement).toBe(row('a.aether')))
+  await userEvent.keyboard('{Control>}v{/Control}') // nothing is cut any more
+  expect(changeEntry).toHaveBeenCalledTimes(2)
+
+  await userEvent.keyboard('{Delete}')
+  await waitFor(() => expect(store().findNode('b.ts')).toBeNull())
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(confirm.mock.calls[0][0]).toMatch(/these 2 items[^]*a\.aether\nb\.ts/)
+  expect(store().findNode('src2.md')).not.toBeNull()
+})
+
+it('chooses with the mouse, and an entry inside another moves only once', async () => {
+  render(<Sidebar />)
+  fireEvent.click(row('src/a.aether'))
+  fireEvent.click(row('src2.md'), { shiftKey: true })
+  fireEvent.click(row('src/b.ts'), { ctrlKey: true })
+  expect(selected()).toEqual(['src/a.aether', 'src2.md'])
+  expect(store().activeFileId).toBe('src/a.aether')
+  fireEvent.click(row('src'), { ctrlKey: true })
+  fireEvent.contextMenu(row('src'))
+  expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New File…', 'New Folder…', 'Cut 2 itemsCtrl+X', 'Copy 2 itemsCtrl+C', 'Delete 2 itemsDel'])
+})
+
+it('opens, closes and leaves folders with the arrows', async () => {
+  render(<Sidebar />)
+  row('src/b.ts').focus()
+  await userEvent.keyboard('{ArrowLeft}')
+  expect(document.activeElement).toBe(row('src'))
+  await userEvent.keyboard('{ArrowLeft}')
+  expect(row('src/b.ts')).toBeNull()
+  await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+  expect(document.activeElement).toBe(row('src/a.aether'))
+})
+
+it('corrects the imports of other files, and saves only those that had no unsaved changes', async () => {
+  const write = vi.fn(async () => undefined)
+  window.aetherDesktop!.writeFileRelative = write
+  useEditorStore.setState({
+    files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [
+      folder('lib', []), file('main.aether', 'import util\n'), file('typed.aether', 'import util\n// typed'), file('util.aether', ''),
+    ] }],
+    unsavedFiles: { 'typed.aether': 'import util\n' }, openFiles: [], activeFileId: null,
+  })
+  await store().moveEntries(['util.aether'], 'lib')
+  expect(write).toHaveBeenCalledExactlyOnceWith('/w', 'main.aether', 'import lib.util\n')
+  expect(store().getFileContent('typed.aether')).toBe('import lib.util\n// typed')
+  expect(store().unsavedFiles).toEqual({ 'typed.aether': 'import util\n' })
+  expect(store().announcement).toBe('Paths updated in 2 files. Not saved yet: typed.aether.')
+  expect(await store().renameEntry('lib/util.aether', 'tools.aether')).toBeNull()
+  expect(store().getFileContent('main.aether')).toBe('import lib.tools\n')
+})
+
+it('copies next to the original or elsewhere, and corrects the copy', async () => {
+  const write = vi.fn(async () => undefined)
+  window.aetherDesktop!.writeFileRelative = write
+  changeEntry.mockImplementation(async ({ path, to }) =>
+    to === 'a_copy.aether' ? { ok: false, reason: 'exists', error: '' } : { ok: true, node: { ...store().findNode(path)!, id: to, name: to.split('/').pop(), parentId: to.includes('/') ? 'lib' : 'root' } }
+  )
+  useEditorStore.setState({
+    files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [folder('lib', []), file('a.aether', 'import b\n'), file('b.aether', '')] }],
+    unsavedFiles: {}, openFiles: [], activeFileId: null,
+  })
+  render(<Sidebar />)
+  row('a.aether').focus()
+  await userEvent.keyboard('{Control>}cv{/Control}')
+  // The disk holds an a_copy.aether that the explorer does not show.
+  await waitFor(() => expect(selected()).toEqual(['a_copy2.aether']))
+  expect(write).not.toHaveBeenCalled()
+  row('lib').focus()
+  await userEvent.keyboard('{Control>}v{/Control}')
+  await waitFor(() => expect(selected()).toEqual(['lib/a.aether']))
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith('/w', 'lib/a.aether', 'import "../b.aether"\n'))
+  expect(store().getFileContent('a.aether')).toBe('import b\n')
+})
+
+it('copies what another program drops', async () => {
+  const importEntry = vi.fn()
+    .mockResolvedValueOnce({ ok: true, node: file('src/new.md', 'n'), truncated: false })
+    .mockResolvedValueOnce({ ok: false, error: '"b.ts" already exists.' })
+  Object.assign(window.aetherDesktop!, { importEntry, pathForFile: (f: File) => `/tmp/${f.name}` })
+  render(<Sidebar />)
+  const dataTransfer = { types: ['Files'], files: [new File([], 'new.md'), new File([], 'b.ts')], dropEffect: '' }
+  expect(fireEvent.dragOver(row('src'), { dataTransfer })).toBe(false)
+  expect(dataTransfer.dropEffect).toBe('copy')
+  fireEvent.drop(row('src'), { dataTransfer })
+  await waitFor(() => expect(store().announcement).toBe('"b.ts" already exists. 1 item copied.'))
+  expect(importEntry).toHaveBeenCalledWith({ root: '/w', distro: undefined, folder: 'src', source: '/tmp/new.md' })
+  expect(store().findNode('src/new.md')).toMatchObject({ content: 'n' })
+  expect(selected()).toEqual(['src/new.md'])
+})
+
 it('deletes only after a yes, and closes the files that are gone', async () => {
   render(<Sidebar />)
   confirm.mockReturnValueOnce(false)
@@ -101,8 +246,8 @@ it('deletes only after a yes, and closes the files that are gone', async () => {
 it('refuses to touch the sample project and the open folder', async () => {
   render(<Sidebar />)
   fireEvent.contextMenu(row('root'))
-  expect(screen.getAllByRole('menuitem')).toHaveLength(1)
-  expect(await store().deleteEntry('root')).not.toBeNull()
+  expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['New File…', 'New Folder…'])
+  expect(await store().deleteEntries(['root'])).not.toBeNull()
   useEditorStore.setState({ workspaceRootPath: null })
   await userEvent.click(screen.getByRole('button', { name: 'New Folder' }))
   expect(store().announcement).toBe('Open a folder first.')

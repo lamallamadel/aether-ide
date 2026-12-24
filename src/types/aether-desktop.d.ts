@@ -44,7 +44,7 @@ export interface WslBridge {
 }
 
 export type EntryChange =
-  | { ok: true }
+  | { ok: true; node?: FileNode; truncated?: boolean }
   | { ok: false; reason: 'exists' | 'missing' | 'noTrash' | 'failed'; error: string }
 
 /** Pont preload Electron (voir `electron/preload.mjs`). */
@@ -56,15 +56,21 @@ export interface AetherDesktopBridge {
   loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
-  /** Creates, renames or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
+  /** Creates, renames, moves or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
   changeEntry?: (request: {
-    op: 'createFolder' | 'rename' | 'delete'
+    op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete'
     root: string
     path: string
     to?: string
     permanent?: boolean
     distro?: string
   }) => Promise<EntryChange>
+  /** Copies a file or a folder of this computer into a folder of the workspace. */
+  importEntry?: (request: { root: string; distro?: string; folder: string; source: string }) => Promise<
+    { ok: true; node: FileNode; truncated: boolean } | { ok: false; error: string }
+  >
+  /** Where a dropped file is on this computer; empty if it is not a real file. */
+  pathForFile?: (file: File) => string
   runNpmScript: (rootPath: string, script: string) => Promise<{ ok?: boolean; message?: string }>
   onTerminalStream: (handler: (data: { text: string; stream?: string; code?: number }) => void) => () => void
   pty?: PtyBridge
@@ -79,6 +85,10 @@ export interface AetherIpcBridge {
 }
 
 declare global {
+  interface DataTransferItem {
+    /** Chromium only. */
+    getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>
+  }
   interface Window {
     aetherDesktop?: AetherDesktopBridge
     __aetherIpc?: AetherIpcBridge

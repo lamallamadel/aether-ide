@@ -48,3 +48,17 @@ export function moveNode(node: FileNode, from: string, to: string, languageOf: (
 export function countFiles(node: FileNode): number {
   return node.type === 'file' ? 1 : (node.children ?? []).reduce((sum, c) => sum + countFiles(c), 0)
 }
+
+/** `ids` without the open folder, nor what lies in another of them. */
+export const outermost = (ids: string[]) =>
+  ids.filter((id) => id !== 'root' && !ids.some((other) => other !== id && isInside(id, other)))
+
+/** `a.ts`, then `a_copy.ts`, `a_copy2.ts`…: names that an Aether or Python import accepts. */
+export function copyName(name: string, folder: boolean, count: number): string {
+  if (count === 0) return name
+  const dot = folder ? -1 : name.lastIndexOf('.')
+  const at = dot > 0 ? dot : name.length
+  return `${name.slice(0, at)}_copy${count === 1 ? '' : count}${name.slice(at)}`
+}
+
+export const allNodes = (nodes: FileNode[]): FileNode[] => nodes.flatMap((n) => [n, ...allNodes(n.children ?? [])])

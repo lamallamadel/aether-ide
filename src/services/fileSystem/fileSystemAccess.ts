@@ -85,6 +85,8 @@ export interface ReadDirectoryOptions {
   maxDepth?: number
   maxFiles?: number
   excludedDirs?: Set<string>
+  /** Path of `handle` in the open folder, when it is not that folder. */
+  at?: string
 }
 
 export interface ReadDirectoryResult {
@@ -160,10 +162,10 @@ export async function readDirectoryRecursive(
     return children
   }
 
-  const children = await walk(handle, '', 0)
+  const children = await walk(handle, options?.at ?? '', 0)
   const files: FileNode[] = [
     {
-      id: 'root',
+      id: options?.at ?? 'root',
       name: rootName,
       type: 'folder',
       isOpen: true,
@@ -171,4 +173,16 @@ export async function readDirectoryRecursive(
     },
   ]
   return { files, fileHandles, truncated }
+}
+
+/** One file or folder of the open folder, as `readDirectoryRecursive` would show it at `id`. */
+export async function readEntry(handle: FileSystemFileHandle | FileSystemDirectoryHandle, id: string) {
+  const parentId = id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : 'root'
+  if (handle.kind === 'directory') {
+    const { files, fileHandles, truncated } = await readDirectoryRecursive(handle, { at: id })
+    return { node: { ...files[0], isOpen: false, parentId }, fileHandles, truncated }
+  }
+  const { name } = handle
+  const node: FileNode = { id, name, type: 'file', language: getLanguageFromExtension(name), parentId, ...(await readForEditing(handle)) }
+  return { node, fileHandles: { [id]: handle }, truncated: false }
 }

@@ -1,5 +1,7 @@
-/** Creates, renames and deletes files and folders of the open workspace. */
+/** Creates, renames, moves and deletes files and folders of the open workspace. */
 import type { EntryChange } from '../../types/aether-desktop'
+import type { ImportResult } from './droppedEntries'
+import { readEntry } from './fileSystemAccess'
 
 export type EntryPlace =
   | { rootPath: string; distro?: string }
@@ -7,7 +9,7 @@ export type EntryPlace =
 export type EntryResult =
   | (Extract<EntryChange, { ok: true }> & { fileHandles?: Record<string, FileSystemFileHandle> })
   | Extract<EntryChange, { ok: false }>
-type EntryRequest = { op: 'createFolder' | 'rename' | 'delete'; path: string; to?: string; permanent?: boolean }
+type EntryRequest = { op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete'; path: string; to?: string; permanent?: boolean }
 
 export async function changeEntry(place: EntryPlace, request: EntryRequest): Promise<EntryResult> {
   try {
@@ -29,19 +31,34 @@ async function childOf(dir: FileSystemDirectoryHandle, name: string): Promise<Fi
   return null
 }
 
-async function changeInBrowser(root: FileSystemDirectoryHandle, { op, path, to }: EntryRequest): Promise<EntryResult> {
-  const parts = path.split('/')
-  const name = parts.pop()!
-  let parent = root
+const split = (path: string): [folder: string, name: string] => {
+  const at = path.lastIndexOf('/')
+  return [path.slice(0, Math.max(at, 0)), path.slice(at + 1)]
+}
+
+async function folderAt(root: FileSystemDirectoryHandle, path: string): Promise<FileSystemDirectoryHandle | null> {
+  let dir = root
   try {
-    for (const part of parts) parent = await parent.getDirectoryHandle(part)
+    for (const part of path.split('/').filter(Boolean)) dir = await dir.getDirectoryHandle(part)
+    return dir
   } catch (err) {
-    if (isMissing(err)) return { ok: false, reason: 'missing', error: `"${path}" is no longer on the disk.` }
+    if (isMissing(err)) return null
     throw err
   }
-  const newName = op === 'rename' ? to!.split('/').pop()! : name
-  if (op !== 'delete' && (await childOf(parent, newName))) {
+}
+
+async function changeInBrowser(root: FileSystemDirectoryHandle, { op, path, to }: EntryRequest): Promise<EntryResult> {
+  const [folder, name] = split(path)
+  const parent = await folderAt(root, folder)
+  if (!parent) return { ok: false, reason: 'missing', error: `"${path}" is no longer on the disk.` }
+  const [newFolder, newName] = op === 'rename' || op === 'copy' ? split(to!) : [folder, name]
+  const target = newFolder === folder ? parent : await folderAt(root, newFolder)
+  if (!target) return { ok: false, reason: 'failed', error: `"${newFolder}" is no longer on the disk.` }
+  if (op !== 'delete' && (await childOf(target, newName))) {
     return { ok: false, reason: 'exists', error: `"${newName}" already exists.` }
+  }
+  if (op === 'createFile') {
+    return { ok: true, fileHandles: { [path]: await parent.getFileHandle(name, { create: true }) } }
   }
   if (op === 'createFolder') {
     await parent.getDirectoryHandle(name, { create: true })
@@ -54,16 +71,29 @@ async function changeInBrowser(root: FileSystemDirectoryHandle, { op, path, to }
     return { ok: true }
   }
 
-  // Browsers cannot rename a folder: copy it, and remove the original once all is there.
+  if (op === 'copy') {
+    if (source.kind === 'directory' && ((await source.isSameEntry(target)) || (await source.resolve(target)))) {
+      return { ok: false, reason: 'failed', error: 'A folder cannot be copied into itself.' }
+    }
+    try {
+      await copyInto(target, source, newName, to!, {})
+    } catch (err) {
+      await target.removeEntry(newName, { recursive: true }).catch(() => undefined)
+      throw err
+    }
+    return { ok: true, ...(await readEntry((await childOf(target, newName))!, to!)) }
+  }
+
+  // Browsers cannot rename or move a folder: copy it, and remove the original once all is there.
   // On a disk that ignores case, the copy would be the original itself.
-  if (newName.toLowerCase() === name.toLowerCase()) {
+  if (target === parent && newName.toLowerCase() === name.toLowerCase()) {
     return { ok: false, reason: 'failed', error: 'A browser cannot change only the case of a name.' }
   }
   const fileHandles: Record<string, FileSystemFileHandle> = {}
   try {
-    await copyInto(parent, source, newName, to!, fileHandles)
+    await copyInto(target, source, newName, to!, fileHandles)
   } catch (err) {
-    await parent.removeEntry(newName, { recursive: true }).catch(() => undefined)
+    await target.removeEntry(newName, { recursive: true }).catch(() => undefined)
     throw err
   }
   await parent.removeEntry(name, { recursive: true })
@@ -89,4 +119,28 @@ async function copyInto(
   for await (const entry of source.values()) {
     await copyInto(target, entry as FileSystemDirectoryHandle | FileSystemFileHandle, entry.name, `${path}/${entry.name}`, fileHandles)
   }
+}
+
+/** Copies what was dropped from another program; `folder` is '' for the open folder. */
+export async function importIntoBrowserFolder(
+  root: FileSystemDirectoryHandle,
+  folder: string,
+  source: FileSystemFileHandle | FileSystemDirectoryHandle
+): Promise<ImportResult> {
+  const { name } = source
+  const parent = await folderAt(root, folder)
+  if (!parent) return { ok: false, error: `"${folder}" is no longer on the disk.` }
+  if (await childOf(parent, name)) return { ok: false, error: `"${name}" already exists.` }
+  if (source.kind === 'directory' && ((await source.isSameEntry(parent)) || (await source.resolve(parent)))) {
+    return { ok: false, error: 'A folder cannot be copied into itself.' }
+  }
+  try {
+    await copyInto(parent, source, name, name, {})
+  } catch (err) {
+    await parent.removeEntry(name, { recursive: true }).catch(() => undefined)
+    throw err
+  }
+  const copy = await childOf(parent, name)
+  if (!copy) return { ok: false, error: `"${name}" could not be copied.` }
+  return { ok: true, ...(await readEntry(copy, folder ? `${folder}/${name}` : name)) }
 }

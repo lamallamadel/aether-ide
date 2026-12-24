@@ -13,7 +13,7 @@ import {
 import { registerPtyHandlers, killAllPtySessions } from './ptyManager.mjs'
 import { registerWslDetectionHandlers } from './wslDetection.mjs'
 import { registerWslFileSystemHandlers, toUncPath } from './wslFileSystem.mjs'
-import { changeEntry } from './workspaceEntries.mjs'
+import { changeEntry, importEntry } from './workspaceEntries.mjs'
 import { registerLspSpawnerHandlers, killAllLspSessions } from './lspSpawner.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -109,9 +109,16 @@ function registerIpcHandlers() {
     const { root, distro } = request ?? {}
     if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid root path')
     if (typeof request.path !== 'string') throw new Error('Invalid path')
-    if (request.op === 'rename' && typeof request.to !== 'string') throw new Error('Invalid path')
+    if (['rename', 'copy'].includes(request.op) && typeof request.to !== 'string') throw new Error('Invalid path')
     const place = distro ? { root: toUncPath(distro, root), linuxRoot: root } : {}
     return changeEntry({ ...request, ...place }, { trash: (file) => shell.trashItem(file) })
+  })
+
+  ipcMain.handle('aether:import-entry', async (_event, request) => {
+    const { root, folder, source, distro } = request ?? {}
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid root path')
+    if (typeof folder !== 'string' || typeof source !== 'string' || !path.isAbsolute(source)) throw new Error('Invalid path')
+    return importEntry({ root: distro ? toUncPath(distro, root) : root, folder, source })
   })
 
   ipcMain.handle('aether:run-npm-script', async (event, rootPath, script) => {

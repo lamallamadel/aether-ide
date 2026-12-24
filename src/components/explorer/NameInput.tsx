@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { finishEditing, useExplorerUi } from './explorerUi'
+import { finishEditing, useExplorerUi, type EditKind } from './explorerUi'
+
+const LABELS: Record<EditKind, string> = { rename: 'New name', newFolder: 'Folder name', newFile: 'File name' }
 
 /** The field for a new name, in place of the entry. Enter accepts it, Escape gives up. */
-export function NameInput({ kind, id, initial = '' }: { kind: 'rename' | 'newFolder'; id: string; initial?: string }) {
+export function NameInput({ kind, id, initial = '' }: { kind: EditKind; id: string; initial?: string }) {
   const [name, setName] = useState(initial)
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
@@ -33,7 +35,7 @@ export function NameInput({ kind, id, initial = '' }: { kind: 'rename' | 'newFol
       <input
         ref={inputRef}
         value={name}
-        aria-label={kind === 'rename' ? 'New name' : 'Folder name'}
+        aria-label={LABELS[kind]}
         aria-invalid={error !== null}
         spellCheck={false}
         className="w-full bg-black/40 border border-primary-500 rounded px-1 text-sm text-white outline-none"

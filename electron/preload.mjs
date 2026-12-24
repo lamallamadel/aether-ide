@@ -1,7 +1,7 @@
 /**
  * Preload — expose une surface minimale au renderer (pas de Node direct).
  */
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 const runtimePlatform = typeof process !== 'undefined' ? process.platform : 'unknown'
 const runtimeVersions =
@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
   readTextRelative: (rootPath, relativePath) =>
     ipcRenderer.invoke('aether:read-text-relative', rootPath, relativePath),
   changeEntry: (request) => ipcRenderer.invoke('aether:change-entry', request),
+  importEntry: (request) => ipcRenderer.invoke('aether:import-entry', request),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   runNpmScript: (rootPath, script) => ipcRenderer.invoke('aether:run-npm-script', rootPath, script),
   onTerminalStream: (handler) => {
     const fn = (_event, data) => handler(data)
