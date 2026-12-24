@@ -3,6 +3,7 @@ import type { ExtensionManifest } from '../../types'
 export const aetherNativeManifest: ExtensionManifest = {
   id: 'aether.native',
   name: 'Aether Native',
+  description: 'Colours, completion and Wind commands. Errors, types and definitions come from aether-lsp.',
   version: '0.1.0',
   runtime: 'in-process',
   trusted: true,

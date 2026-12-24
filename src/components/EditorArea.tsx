@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useRef, useState } from 'react'
 import { Command, FileCode, Puzzle, Play, Settings, Sparkles, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useEditorStore } from '../state/editorStore'
@@ -45,8 +45,8 @@ function TabIcon({ fileId, isActive }: { fileId: string; isActive: boolean }) {
 }
 
 const TabSystem = memo(() => {
-  const { openFiles, activeFileId, setActiveFile, closeFile } = useEditorStore(
-    useShallow((s) => ({ openFiles: s.openFiles, activeFileId: s.activeFileId, setActiveFile: s.setActiveFile, closeFile: s.closeFile }))
+  const { openFiles, activeFileId, setActiveFile, requestCloseFile, unsavedFiles } = useEditorStore(
+    useShallow((s) => ({ openFiles: s.openFiles, activeFileId: s.activeFileId, setActiveFile: s.setActiveFile, requestCloseFile: s.requestCloseFile, unsavedFiles: s.unsavedFiles }))
   )
 
   return (
@@ -67,11 +67,17 @@ const TabSystem = memo(() => {
             <TabIcon fileId={fileId} isActive={activeFileId === fileId} />
           </span>
           <span className="truncate flex-1">{getTabLabel(fileId)}</span>
+          {fileId in unsavedFiles ? (
+            <span role="img" aria-label={`${getTabLabel(fileId)}: unsaved changes`} title="Unsaved changes" className="ml-2 text-amber-300">
+              ●
+            </span>
+          ) : null}
           <button
             onClick={(e) => {
               e.stopPropagation()
-              closeFile(fileId)
+              requestCloseFile(fileId)
             }}
+            aria-label={`Close ${getTabLabel(fileId)}`}
             className={`ml-2 p-0.5 rounded-sm opacity-0 group-hover:opacity-100 hover:bg-white/20 ${
               activeFileId === fileId ? 'opacity-100' : ''
             }`}
@@ -125,7 +131,8 @@ function useSplitResize(editorSplit: EditorSplitMode, setRatio: (r: number) => v
 export function EditorArea() {
   const {
     activeFileId,
-    getFileContent,
+    content,
+    unavailable,
     editorFontSizePx,
     editorWordWrap,
     editorMinimap,
@@ -136,10 +143,13 @@ export function EditorArea() {
     editorSplitRatio,
     setEditorSplitRatio,
     terminalDock,
+    workspaceEpoch,
   } = useEditorStore(
     useShallow((s) => ({
       activeFileId: s.activeFileId,
-      getFileContent: s.getFileContent,
+      // Selected here so that a change made in one pane, or by a tool, reaches every editor.
+      content: s.activeFileId ? s.getFileContent(s.activeFileId) : '',
+      unavailable: s.activeFileId ? s.findNode(s.activeFileId)?.unavailable : undefined,
       editorFontSizePx: s.editorFontSizePx,
       editorWordWrap: s.editorWordWrap,
       editorMinimap: s.editorMinimap,
@@ -150,20 +160,15 @@ export function EditorArea() {
       editorSplitRatio: s.editorSplitRatio,
       setEditorSplitRatio: s.setEditorSplitRatio,
       terminalDock: s.terminalDock,
+      workspaceEpoch: s.workspaceEpoch,
     }))
   )
 
   const { bottomPanelOpen } = useRunStore(useShallow((s) => ({ bottomPanelOpen: s.bottomPanelOpen })))
   const { syncFile } = useFileSync()
-  const content = activeFileId ? getFileContent(activeFileId) : '// Select a file to view content'
 
   const [metricsPrimary, setMetricsPrimary] = useState<EditorMetrics>(INITIAL_METRICS)
   const [metricsSecondary, setMetricsSecondary] = useState<EditorMetrics>(INITIAL_METRICS)
-
-  useEffect(() => {
-    setMetricsPrimary(INITIAL_METRICS)
-    setMetricsSecondary(INITIAL_METRICS)
-  }, [activeFileId])
 
   const handleMetricsPrimary = useCallback((m: EditorMetrics) => {
     setMetricsPrimary(m)
@@ -175,22 +180,15 @@ export function EditorArea() {
   const displayedMetrics =
     editorSplit !== 'none' && activeEditorPane === 'secondary' ? metricsSecondary : metricsPrimary
 
-  const handleEditorChange = useCallback(
-    (next: string) => {
-      if (!activeFileId) return
-      syncFile(activeFileId, next)
-    },
-    [activeFileId, syncFile]
-  )
-
   const { splitRef, onMouseDown } = useSplitResize(editorSplit, setEditorSplitRatio)
 
   const editorBlock = (pane: 'primary' | 'secondary', minimap: boolean) =>
     activeFileId ? (
       <CodeEditor
+        key={`${pane}-${workspaceEpoch}`}
         fileId={activeFileId}
         value={content}
-        onChange={handleEditorChange}
+        onChange={syncFile}
         onEditorMetrics={pane === 'primary' ? handleMetricsPrimary : handleMetricsSecondary}
         paneId={pane}
         fontSizePx={editorFontSizePx}
@@ -275,6 +273,8 @@ export function EditorArea() {
           <div className="absolute inset-0 flex flex-col min-h-0 overflow-hidden">
             <RunConfigEditor configId={runConfigId} />
           </div>
+        ) : unavailable ? (
+          <div className="h-full flex items-center justify-center px-6 text-sm text-gray-500">{unavailable}</div>
         ) : activeFileId ? (
           <div className="absolute inset-0 flex flex-col min-h-0">
             <div className="flex-1 min-h-0 flex flex-col">{splitContent}</div>

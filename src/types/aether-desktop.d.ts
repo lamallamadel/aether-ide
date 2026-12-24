@@ -13,7 +13,18 @@ export type RemoteConnectionStatus = 'disconnected' | 'connecting' | 'connected'
 
 /** PTY session surface exposed by preload. */
 export interface PtyBridge {
-  create: (options: { shell?: string; args?: string[]; cwd?: string; env?: Record<string, string> }) => Promise<string>
+  create: (options: {
+    /** Chosen by the page to listen before the first output. */
+    id?: string
+    /** Runs this command and ends with its exit code, instead of opening a shell. */
+    command?: string
+    /** With `command`, on Windows: run it in WSL. */
+    wsl?: { distro?: string }
+    shell?: string
+    args?: string[]
+    cwd?: string
+    env?: Record<string, string>
+  }) => Promise<string>
   write: (ptyId: string, data: string) => void
   resize: (ptyId: string, cols: number, rows: number) => void
   kill: (ptyId: string) => void
@@ -25,7 +36,7 @@ export interface PtyBridge {
 export interface WslBridge {
   checkAvailable: () => Promise<{ available: boolean; wslVersion?: string }>
   listDistros: () => Promise<WslDistro[]>
-  loadWorkspace: (distro: string, linuxPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+  loadWorkspace: (distro: string, linuxPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (distro: string, rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (distro: string, rootPath: string, relativePath: string) => Promise<string | null>
   browseFolders: (distro: string, basePath: string) => Promise<string[]>
@@ -38,7 +49,7 @@ export interface AetherDesktopBridge {
   platform: string
   versions: { electron: string; chrome: string }
   pickWorkspaceRoot: () => Promise<string | null>
-  loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string }>
+  loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
   runNpmScript: (rootPath: string, script: string) => Promise<{ ok?: boolean; message?: string }>

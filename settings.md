@@ -86,7 +86,8 @@ These values behave like **feature flags and default preferences**. They are int
 | `settingsCategory` | `SettingsCategory` | `'editor'` | Active category in the Settings modal | `theme \| editor \| languages \| servers \| aiPrivacy \| environment \| keybindings \| workspace \| extensions` | `'servers'` |
 | `missionControlOpen` | `boolean` | `false` | Opens/closes Mission Control modal | `true \| false` | `true` |
 | `worktreeChanges` | `Record<string, Change>` | `{}` | Pending “worktree” changes (Mission Control) | Keys are `fileId` | `{ "App.tsx": {...} }` |
-| `lspMode` | `'embedded' \| 'external' \| 'auto'` | `'embedded'` | Runtime mode for Aether LSP | embedded/external/auto | `'auto'` |
+| `lspMode` | `'embedded' \| 'external' \| 'auto'` | `'auto'` | Runtime mode for Aether LSP; `auto` runs `aether-lsp` in the desktop application | embedded/external/auto | `'auto'` |
+| `aetherServerPath` | `string` | `""` | Path of `aether-lsp`, kept on this computer only (`localStorage`); empty to search for it | Absolute path or `~/…` | `"/opt/aether/bin/aether-lsp"` |
 | `externalLspEndpoint` | `string` | `""` | HTTP endpoint for external Aether/YAML LSP bridge | URL string | `"http://localhost:3001/lsp"` |
 | `runtimeEnvironment` | `RuntimeEnvironment` | `{ mode: "development", ... }` | Resolved runtime defaults loaded from `import.meta.env` | typed object | `{ mode: "staging", ... }` |
 | `workspaceEnvironment` | `WorkspaceEnvironment \| null` | `null` | Active workspace-level overrides | typed object or null | `{ workspaceId: "my-project", overrides: { lspMode: "auto" } }` |

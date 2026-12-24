@@ -7,6 +7,9 @@ export function KeybindingsSettings() {
         <li>Ctrl/Cmd+, &mdash; Open Settings</li>
         <li>Ctrl/Cmd+B &mdash; Toggle Sidebar</li>
         <li>Ctrl/Cmd+L &mdash; Toggle AI Panel</li>
+        <li>Ctrl/Cmd+S &mdash; Save</li>
+        <li>F12 or Ctrl/Cmd+click &mdash; Go to Definition</li>
+        <li>Shift+Alt+F &mdash; Format Document</li>
         <li>Ctrl/Cmd+Shift+O &mdash; Go to Symbol</li>
         <li>Ctrl/Cmd+Shift+X &mdash; Extensions</li>
         <li>Ctrl/Cmd+` &mdash; Toggle Terminal</li>

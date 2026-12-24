@@ -7,13 +7,14 @@ import { useEditorStore } from '../state/editorStore'
 import { useRunStore } from '../run/runStore'
 import { launchConfig, launchWindQuick } from '../run/runEngine'
 
-function getAllFiles(nodes: FileNode[]): FileNode[] {
-  let result: FileNode[] = []
+const MAX_FILES_SHOWN = 100
+
+function getAllFiles(nodes: FileNode[], files: FileNode[] = []): FileNode[] {
   for (const node of nodes) {
-    if (node.type === 'file') result.push(node)
-    if (node.children) result = [...result, ...getAllFiles(node.children)]
+    if (node.type === 'file') files.push(node)
+    if (node.children) getAllFiles(node.children, files)
   }
-  return result
+  return files
 }
 
 export function CommandPalette() {
@@ -88,6 +89,20 @@ export function CommandPalette() {
         action: () => toggleAiPanel(),
       },
       {
+        id: 'cmd-definition',
+        name: 'Go to Definition',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().executeEditorCommand('goToDefinition'),
+      },
+      {
+        id: 'cmd-format',
+        name: 'Format Document',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().executeEditorCommand('formatDocument'),
+      },
+      {
         id: 'cmd-search',
         name: 'Global Search',
         type: 'command' as const,
@@ -118,13 +133,6 @@ export function CommandPalette() {
       {
         id: 'cmd-extensions',
         name: 'Extensions: Show Installed Extensions',
-        type: 'command' as const,
-        icon: <Puzzle size={14} />,
-        action: () => setSidebarView('extensions'),
-      },
-      {
-        id: 'cmd-extensions-marketplace',
-        name: 'Extensions: Search Marketplace',
         type: 'command' as const,
         icon: <Puzzle size={14} />,
         action: () => setSidebarView('extensions'),
@@ -201,7 +209,7 @@ export function CommandPalette() {
     return systemCommands.filter((c) => c.name.toLowerCase().includes(q))
   }, [search, systemCommands])
 
-  const combinedResults = useMemo(() => [...filteredCommands, ...filteredFiles], [filteredCommands, filteredFiles])
+  const combinedResults = useMemo(() => [...filteredCommands, ...filteredFiles.slice(0, MAX_FILES_SHOWN)], [filteredCommands, filteredFiles])
 
   useEffect(() => {
     if (commandPaletteOpen) {
@@ -306,7 +314,7 @@ export function CommandPalette() {
           )}
         </div>
         <div className="px-4 py-2 bg-[#151515] border-t border-white/5 flex justify-between items-center text-[10px] text-gray-600 uppercase tracking-widest font-bold">
-          <span>{combinedResults.length} Results</span>
+          <span>{filteredCommands.length + filteredFiles.length} Results</span>
           <div className="flex gap-3">
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>

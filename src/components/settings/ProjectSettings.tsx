@@ -177,19 +177,11 @@ export function ProjectSettings() {
 
           <SdkField
             label="Runtime Library"
-            hint="Directory containing libaether-rt (for linking)"
+            hint="Folder of libaether-rt, if aethercc must not use its default"
             value={projectSettings.sdk.runtimeLibPath}
             defaultValue={DEFAULT_SDK.runtimeLibPath}
             onChange={(v) => patchSdk({ runtimeLibPath: v })}
             placeholder="/home/user/work/aether-rt/build"
-          />
-
-          <SdkField
-            label="Clang / Linker"
-            hint="Path to clang for linking Aether object files"
-            value={projectSettings.sdk.clangPath}
-            defaultValue={DEFAULT_SDK.clangPath}
-            onChange={(v) => patchSdk({ clangPath: v })}
           />
 
           <SdkField

@@ -42,13 +42,3 @@ export type RegisteredExtension = {
   state: ExtensionLifecycleState
   lastError?: string
 }
-
-export type MarketplaceExtension = ExtensionManifest & {
-  description: string
-  author: string
-  readme: string
-  downloadCount: number
-  rating: number
-  installed?: boolean
-  category?: string
-}

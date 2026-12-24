@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { INITIAL_FILES } from '../domain/fileNode'
 import { graphragQuery } from '../services/graphrag/graphrag'
-import { workerBridge } from '../services/workers/WorkerBridge'
 import { useEditorStore } from '../state/editorStore'
 import { GlobalSearch } from './GlobalSearch'
 
@@ -16,24 +15,7 @@ beforeEach(() => {
     files: INITIAL_FILES,
     openFiles: ['App.tsx', 'main.tsx'],
     globalSearchOpen: true,
-    perf: { longTaskCount: 0, longTaskMaxMs: 16, slowFrameCount: 0, slowFrameMaxMs: 0 },
     aiHealth: 'full',
-  })
-  vi.mocked(workerBridge.postRequest).mockImplementation((type: string) => {
-    if (type === 'INDEX_SEARCH') {
-      return Promise.resolve({
-        results: [
-          {
-            fileId: 'App.tsx',
-            startLine: 3,
-            endLine: 5,
-            score: 0.92,
-            snippet: 'Welcome to Aether Code',
-          },
-        ],
-      })
-    }
-    return Promise.reject(new Error(`unexpected ${type}`))
   })
   vi.mocked(graphragQuery).mockResolvedValue([
     { score: 0.85, chunk: { fileId: 'readme.md', text: 'Aether Code intro' } },
@@ -41,20 +23,36 @@ beforeEach(() => {
 })
 
 describe('GlobalSearch (panneau)', () => {
-  it('mode contenu : affiche les résultats après debounce', async () => {
+  it('mode contenu : affiche la ligne et y va', async () => {
     const user = userEvent.setup()
     render(<GlobalSearch />)
-    await user.type(screen.getByPlaceholderText(/Search in file contents/), 'Aether')
-    await waitFor(
-      () => {
-        expect(vi.mocked(workerBridge.postRequest)).toHaveBeenCalledWith(
-          'INDEX_SEARCH',
-          expect.objectContaining({ query: 'Aether' })
-        )
-        expect(screen.getByRole('button', { name: /App\.tsx/ })).toBeInTheDocument()
-      },
-      { timeout: 4000 }
-    )
+    await user.type(screen.getByPlaceholderText(/Search in file contents/), 'Welcome')
+    await user.click(await screen.findByRole('button', { name: /App\.tsx.*line \d+.*Welcome/ }))
+    const { activeFileId, revealTarget, globalSearchOpen } = useEditorStore.getState()
+    expect({ activeFileId, globalSearchOpen }).toEqual({ activeFileId: 'App.tsx', globalSearchOpen: false })
+    expect(revealTarget?.line).toBeGreaterThan(0)
+  })
+
+  it('respecte les types, les onglets ouverts et la casse, et trouve les fichiers .aether', async () => {
+    const file = (id: string, content: string) => ({ id, name: id, type: 'file' as const, content })
+    useEditorStore.setState({ files: [file('a.aether', 'Needle'), file('b.md', 'needle')], openFiles: ['b.md'] })
+    const user = userEvent.setup()
+    render(<GlobalSearch />)
+    const names = () => screen.queryAllByRole('button').filter((b) => b.className.includes('search-result-item')).map((b) => b.textContent?.slice(0, 4))
+    await user.type(screen.getByPlaceholderText(/Search in file contents/), 'needle')
+    await waitFor(() => expect(names()).toEqual(['a.ae', 'b.md']))
+    await user.click(screen.getByRole('button', { name: '.aether' }))
+    await waitFor(() => expect(names()).toEqual(['a.ae']))
+    await user.click(screen.getByRole('button', { name: 'Cc' }))
+    await waitFor(() => expect(names()).toEqual([]))
+    await user.click(screen.getByRole('button', { name: '.aether' }))
+    await waitFor(() => expect(names()).toEqual(['b.md']))
+    await user.click(screen.getByRole('button', { name: 'Search mode' }))
+    await user.click(screen.getByRole('option', { name: 'Filename' }))
+    await user.click(screen.getByRole('button', { name: 'Cc' }))
+    await user.clear(screen.getByPlaceholderText(/Search file names/))
+    await user.type(screen.getByPlaceholderText(/Search file names/), 'A.AETH')
+    await waitFor(() => expect(names()).toEqual(['a.ae']))
   })
 
   it('mode filename : trouve des fichiers sans worker', async () => {

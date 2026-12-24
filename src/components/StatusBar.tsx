@@ -1,7 +1,9 @@
-import { AlertTriangle, Bot, Brain, Split, X, Unplug } from 'lucide-react'
+import { AlertTriangle, Brain, GitBranch, X, Unplug } from 'lucide-react'
 import { useEditorStore } from '../state/editorStore'
+import { useGitBranch } from '../hooks/useGitBranch'
 import { useShallow } from 'zustand/react/shallow'
-import type { AiHealthStatus } from '../state/editorStore'
+import type { AiHealthStatus, LanguageServerState } from '../state/editorStore'
+import { aetherLanguageServer } from '../lsp/client/aetherLanguageServer'
 
 const AI_HEALTH_CONFIG: Record<AiHealthStatus, { color: string; label: string; pulse: boolean }> = {
   full:     { color: '#22c55e', label: 'AI Semantic',      pulse: false },
@@ -10,23 +12,45 @@ const AI_HEALTH_CONFIG: Record<AiHealthStatus, { color: string; label: string; p
   loading:  { color: '#6b7280', label: 'AI Loading...',    pulse: true },
 }
 
+const LANGUAGE_SERVER_CONFIG: Record<LanguageServerState['status'], { label: string; tooltip: string }> = {
+  running: { label: 'aether-lsp', tooltip: 'Errors and symbols come from the Aether compiler.' },
+  starting: { label: 'aether-lsp: starting', tooltip: 'Starting the Aether language server.' },
+  failed: { label: 'aether-lsp: failed', tooltip: 'Basic analysis only. Click to try again.' },
+  off: { label: 'Aether: basic analysis', tooltip: 'The Aether language server is not in use.' },
+}
+
 export function StatusBar() {
-  const { editorFontSizePx, perf, activeFileId, aiHealth, indexingError, storageQuotaExceeded, remoteConnection, setRemotePickerOpen, disconnectRemote } = useEditorStore(
+  const { editorFontSizePx, perf, activeFileId, aiHealth, workspaceProblem, storageQuotaExceeded, remoteConnection, setRemotePickerOpen, disconnectRemote, openFiles, diagnosticsByFile, languageServer, openSettings, workspaceRootPath } = useEditorStore(
     useShallow((s) => ({
       editorFontSizePx: s.editorFontSizePx,
       perf: s.perf,
       activeFileId: s.activeFileId,
       aiHealth: s.aiHealth,
-      indexingError: s.indexingError,
+      workspaceProblem: s.workspaceProblem,
       storageQuotaExceeded: s.storageQuotaExceeded,
       remoteConnection: s.remoteConnection,
       setRemotePickerOpen: s.setRemotePickerOpen,
       disconnectRemote: s.disconnectRemote,
+      openFiles: s.openFiles,
+      diagnosticsByFile: s.diagnosticsByFile,
+      languageServer: s.languageServer,
+      openSettings: s.openSettings,
+      workspaceRootPath: s.workspaceRootPath,
     }))
   )
 
+  const gitBranch = useGitBranch(workspaceRootPath)
   const languageLabel = activeFileId ? getLanguageLabel(activeFileId) : 'Plain Text'
   const healthConfig = AI_HEALTH_CONFIG[aiHealth]
+
+  const problems = openFiles.flatMap((id) => diagnosticsByFile[id] ?? [])
+  const errorCount = problems.filter((d) => d.severity === 'error').length
+  const warningCount = problems.length - errorCount
+  const problemsLabel = [
+    `${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`,
+    ...(warningCount > 0 ? [`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`] : []),
+  ].join(', ')
+  const serverConfig = activeFileId?.toLowerCase().endsWith('.aether') ? LANGUAGE_SERVER_CONFIG[languageServer.status] : null
 
   const isRemoteConnected = remoteConnection?.status === 'connected'
   const remoteLabel = isRemoteConnected
@@ -68,10 +92,10 @@ export function StatusBar() {
           </button>
         )}
 
-        {indexingError && (
-          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200" title={indexingError}>
+        {workspaceProblem && (
+          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200" title={workspaceProblem}>
             <AlertTriangle size={12} />
-            <span>Indexing failed</span>
+            <span>Folder problem</span>
           </div>
         )}
         {storageQuotaExceeded && (
@@ -80,34 +104,42 @@ export function StatusBar() {
             <span>Storage full</span>
           </div>
         )}
-        <button type="button" className="flex items-center gap-1 hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100" aria-label="Git branch: master">
-          <Split size={12} />
-          <span>master*</span>
-        </button>
-        <button type="button" className="flex items-center gap-1 hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100" aria-label="0 errors">
+        {gitBranch ? (
+          <span className="flex items-center gap-1 px-1.5 py-0.5 text-primary-100" title="Git branch">
+            <GitBranch size={12} />
+            <span>{gitBranch}</span>
+          </span>
+        ) : null}
+        <span className="flex items-center gap-1 px-1.5 py-0.5 text-primary-100" title="In the open files">
           <X size={12} className="rounded-full bg-primary-500/20 p-0.5" />
-          <span>0 errors</span>
-        </button>
+          <span>{problemsLabel}</span>
+        </span>
+        {serverConfig ? (
+          <button
+            type="button"
+            className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100"
+            title={[serverConfig.tooltip, languageServer.detail].filter(Boolean).join(' ')}
+            onClick={() => (languageServer.status === 'failed' ? aetherLanguageServer.restart() : openSettings({ category: 'servers' }))}
+          >
+            {serverConfig.label}
+          </button>
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
-        <span className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">
-          16ms: LT {perf.longTaskCount} / {Math.round(perf.longTaskMaxMs)}ms
+        <span className="px-1.5 py-0.5 text-primary-100">
+          Slow tasks: {perf.longTaskCount} (max {Math.round(perf.longTaskMaxMs)} ms)
         </span>
-        <span className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">Size: {editorFontSizePx}px</span>
-        <span className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">UTF-8</span>
-        <span className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">{languageLabel}</span>
+        <span className="px-1.5 py-0.5 text-primary-100">Size: {editorFontSizePx}px</span>
+        <span className="px-1.5 py-0.5 text-primary-100">UTF-8</span>
+        <span className="px-1.5 py-0.5 text-primary-100">{languageLabel}</span>
         <span
-          className="flex items-center gap-1 hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer"
+          className="flex items-center gap-1 px-1.5 py-0.5"
           title={getHealthTooltip(aiHealth)}
         >
           <span className={healthConfig.pulse ? 'animate-pulse' : ''}>
             <Brain size={12} style={{ color: healthConfig.color }} />
           </span>
           <span style={{ color: healthConfig.color }}>{healthConfig.label}</span>
-        </span>
-        <span className="flex items-center gap-1 hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">
-          <Bot size={12} />
-          <span>Copilot</span>
         </span>
       </div>
     </div>
@@ -125,6 +157,7 @@ function getHealthTooltip(status: AiHealthStatus): string {
 
 function getLanguageLabel(fileId: string): string {
   const lower = fileId.toLowerCase()
+  if (lower.endsWith('.aether')) return 'Aether'
   if (lower.endsWith('.tsx')) return 'TypeScript React'
   if (lower.endsWith('.ts')) return 'TypeScript'
   if (lower.endsWith('.jsx')) return 'JavaScript React'

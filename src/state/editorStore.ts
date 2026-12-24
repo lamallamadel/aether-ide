@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
+import { clearEditorSessions, dropEditorSessions, flushPendingEdits } from './editorSessions'
 import { INITIAL_FILES } from '../domain/fileNode'
 import type { ExtractedSymbol, SerializedTree } from '../services/syntax/syntaxTypes'
 import type { PerfMetrics } from '../services/perf/perfMonitor'
@@ -14,7 +15,7 @@ import {
   writeWorkspaceProjectConfig,
   writeWorkspaceProjectConfigNative,
 } from '../config/workspaceProjectConfig'
-import { nativeLoadWorkspace, nativeWriteFileRelative } from '../services/fileSystem/electronNativeWorkspace'
+import { nativeLoadWorkspace, nativeWriteFileRelative, setRemoteFiles } from '../services/fileSystem/electronNativeWorkspace'
 import type { WorkspaceProvider } from '../services/fileSystem/workspaceProvider'
 import type { RemoteConnectionStatus } from '../types/aether-desktop'
 import type { AetherProject, AetherSdk } from '../config/projectConfig'
@@ -43,7 +44,7 @@ export interface RemoteConnection {
 
 
 /** Commands exécutables depuis le MenuBar vers CodeMirror */
-export type EditorCommand = 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'selectAll' | 'findInFile'
+export type EditorCommand = 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'selectAll' | 'findInFile' | 'goToDefinition' | 'formatDocument'
 
 /** Split éditeur : colonnes (côte à côte) ou lignes (empilé). */
 export type EditorSplitMode = 'none' | 'columns' | 'rows'
@@ -60,6 +61,23 @@ export const isSpecialTab = (id: string) =>
   id === SPECIAL_TAB_SETTINGS ||
   id.startsWith(SPECIAL_TAB_EXT_DETAIL_PREFIX) ||
   id.startsWith(SPECIAL_TAB_RUN_CONFIG_PREFIX)
+
+export type LanguageServerState = {
+  status: 'off' | 'starting' | 'running' | 'failed'
+  /** Why it failed, or why it is being started again. */
+  detail?: string
+}
+
+/** Kept on this machine and never read from a project, which could name any program. */
+const AETHER_SERVER_PATH_STORAGE_KEY = 'aether-ide.aether-server-path'
+
+const storedServerPath = (): string => {
+  try {
+    return window.localStorage.getItem(AETHER_SERVER_PATH_STORAGE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
 
 export interface EditorState {
   files: FileNode[]
@@ -90,10 +108,14 @@ export interface EditorState {
   editorSplitRatio: number
   aiMode: 'cloud' | 'local'
   aiHealth: AiHealthStatus
-  indexingError: string | null
+  workspaceProblem: string | null
   storageQuotaExceeded: boolean
   perf: PerfMetrics
   worktreeChanges: Record<string, { fileId: string; originalContent: string; proposedContent: string }>
+  /** Modified files, with the content they have on disk. */
+  unsavedFiles: Record<string, string>
+  /** Changes each time another workspace is loaded, so that editors start afresh. */
+  workspaceEpoch: number
   editorFontSizePx: number
   editorWordWrap: boolean
   editorMinimap: boolean
@@ -102,6 +124,12 @@ export interface EditorState {
   ideThemeColor: string
   lspMode: AetherLspMode
   externalLspEndpoint: string
+  /** Path of `aether-lsp`; empty to search for it. */
+  aetherServerPath: string
+  languageServer: LanguageServerState
+  /** Where the active editor must put its cursor, until it has done so. */
+  revealTarget: { fileId: string; line: number; character: number } | null
+  announcement: string
   runtimeEnvironment: RuntimeEnvironment
   workspaceEnvironment: WorkspaceEnvironment | null
   workspaceEnvironmentStatus: WorkspaceEnvironmentStatus
@@ -130,10 +158,18 @@ export interface EditorState {
 
   toggleFolder: (folderId: string) => void
   openFile: (fileId: string) => void
+  /** Opens a file and puts the cursor at a place in it, counted from 0. */
+  openFileAt: (fileId: string, position: { line: number; character: number }) => void
+  revealDone: () => void
+  /** Shows a short message in the menu bar. */
+  announce: (message: string, durationMs?: number) => void
   closeFile: (fileId: string) => void
+  /** Closes a file, after asking if it has unsaved changes. Returns false if the user kept it open. */
+  requestCloseFile: (fileId: string) => boolean
   setActiveFile: (fileId: string) => void
   setFileContent: (fileId: string, content: string) => void
   setSyntaxForFile: (fileId: string, tree: SerializedTree, symbols: ExtractedSymbol[]) => void
+  setSymbolsForFile: (fileId: string, symbols: ExtractedSymbol[]) => void
   setDiagnosticsForFile: (fileId: string, diagnostics: LspDiagnostic[]) => void
   toggleSidebar: () => void
   toggleAiPanel: () => void
@@ -156,7 +192,7 @@ export interface EditorState {
   newTerminal: () => void
   setAiMode: (mode: 'cloud' | 'local') => void
   setAiHealth: (status: AiHealthStatus) => void
-  setIndexingError: (error: string | null) => void
+  setWorkspaceProblem: (error: string | null) => void
   setStorageQuotaExceeded: (exceeded: boolean) => void
   setPerf: (metrics: PerfMetrics) => void
   getFileContent: (fileId: string) => string
@@ -168,6 +204,8 @@ export interface EditorState {
   setEditorFontFamily: (font: string) => void
   setIdeThemeColor: (color: string) => void
   setLspMode: (mode: AetherLspMode) => void
+  setAetherServerPath: (path: string) => void
+  setLanguageServer: (state: LanguageServerState) => void
   setExternalLspEndpoint: (endpoint: string) => void
   setRuntimeEnvironment: (env: RuntimeEnvironment) => void
   setWorkspaceEnvironment: (env: WorkspaceEnvironment | null, status?: WorkspaceEnvironmentStatus) => void
@@ -207,6 +245,37 @@ export interface EditorState {
   disconnectRemote: () => void
 }
 
+/** `unsavedFiles` after `fileId` got `content`. */
+const trackUnsaved = (state: EditorState, fileId: string, content: string): Record<string, string> => {
+  const node = findNode(state.files, fileId)
+  if (node?.type !== 'file') return state.unsavedFiles
+  const onDisk = state.unsavedFiles[fileId] ?? node.content ?? ''
+  if (content !== onDisk) return { ...state.unsavedFiles, [fileId]: onDisk }
+  return without(state.unsavedFiles, fileId)
+}
+
+/** `unsavedFiles` after `written` reached the disk; the user may have typed more meanwhile. */
+const trackSaved = (state: EditorState, fileId: string, written: string): Record<string, string> => {
+  const current = findNode(state.files, fileId)?.content ?? ''
+  if (current !== written) return { ...state.unsavedFiles, [fileId]: written }
+  return without(state.unsavedFiles, fileId)
+}
+
+const without = (files: Record<string, string>, fileId: string): Record<string, string> => {
+  if (!(fileId in files)) return files
+  const next = { ...files }
+  delete next[fileId]
+  return next
+}
+
+/** Loading another workspace drops the current files: ask first if some are not saved. */
+const mayDropWorkspace = (get: () => EditorState): boolean => {
+  flushPendingEdits()
+  const names = Object.keys(get().unsavedFiles)
+  if (names.length === 0) return true
+  return window.confirm(`Unsaved changes will be lost:\n${names.slice(0, 10).join('\n')}\n\nContinue without saving?`)
+}
+
 /** Persistance asynchrone de `.aether/workspace.json` après mise à jour du store. */
 const schedulePersistWorkspaceProjectConfig = (get: () => EditorState) => {
   queueMicrotask(() => {
@@ -244,11 +313,20 @@ export const toggleNode = (nodes: FileNode[], id: string): FileNode[] => {
 }
 
 export const updateFileContentInTree = (nodes: FileNode[], fileId: string, content: string): FileNode[] => {
-  return nodes.map((node) => {
-    if (node.id === fileId && node.type === 'file') return { ...node, content }
-    if (node.children) return { ...node, children: updateFileContentInTree(node.children, fileId, content) }
-    return node
+  // What does not change keeps its identity, so that the explorer does not draw it again.
+  let changed = false
+  const next = nodes.map((node) => {
+    if (node.id === fileId && node.type === 'file') {
+      changed = true
+      return { ...node, content }
+    }
+    if (!node.children) return node
+    const children = updateFileContentInTree(node.children, fileId, content)
+    if (children === node.children) return node
+    changed = true
+    return { ...node, children }
   })
+  return changed ? next : nodes
 }
 
 export const insertFileIntoFolder = (nodes: FileNode[], folderId: string, file: FileNode): FileNode[] => {
@@ -283,6 +361,12 @@ const replaceOpenFilesAfterSaveAs = (openFiles: string[], fileId: string, normal
   }
   if (!openFiles.includes(fileId) && !result.includes(normalized)) result.push(normalized)
   return result
+}
+
+/** The new file is saved. An Untitled one is gone; any other source keeps its own changes. */
+const unsavedAfterSaveAs = (state: EditorState, fileId: string, normalized: string): Record<string, string> => {
+  const next = without(state.unsavedFiles, normalized)
+  return fileId.startsWith('Untitled-') ? without(next, fileId) : next
 }
 
 const languageForName = (name: string): string | undefined => {
@@ -369,6 +453,10 @@ const upsertFileInWorkspaceTree = (nodes: FileNode[], filePath: string, content:
   })
 }
 
+const TOO_MANY_FILES = 'This folder is too large: some files are missing here and in the search.'
+
+let announcementTimer: number | undefined
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   files: INITIAL_FILES,
   fileHandles: {} as Record<string, FileSystemFileHandle>,
@@ -398,10 +486,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   editorSplitRatio: 0.5,
   aiMode: 'cloud',
   aiHealth: 'loading',
-  indexingError: null,
+  workspaceProblem: null,
   storageQuotaExceeded: false,
   perf: { longTaskCount: 0, longTaskMaxMs: 0, slowFrameCount: 0, slowFrameMaxMs: 0 },
   worktreeChanges: {},
+  unsavedFiles: {},
+  workspaceEpoch: 0,
   editorFontSizePx: 14,
   editorWordWrap: false,
   editorMinimap: true,
@@ -410,6 +500,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   ideThemeColor: 'purple',
   lspMode: 'embedded',
   externalLspEndpoint: '',
+  aetherServerPath: storedServerPath(),
+  languageServer: { status: 'off' },
+  revealTarget: null,
+  announcement: '',
   runtimeEnvironment: { mode: 'development', aiMode: 'cloud', lspMode: 'embedded', externalLspEndpoint: '' },
   workspaceEnvironment: null,
   workspaceEnvironmentStatus: 'not_loaded',
@@ -448,6 +542,32 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }),
 
+  openFileAt: (fileId, position) => {
+    get().openFile(fileId)
+    set({ revealTarget: { fileId, ...position } })
+  },
+  revealDone: () => set({ revealTarget: null }),
+  announce: (message, durationMs = 2000) => {
+    window.clearTimeout(announcementTimer)
+    set({ announcement: message })
+    announcementTimer = window.setTimeout(() => set({ announcement: '' }), durationMs)
+  },
+
+  requestCloseFile: (fileId) => {
+    flushPendingEdits()
+    const onDisk = get().unsavedFiles[fileId]
+    if (onDisk !== undefined) {
+      if (!window.confirm(`${fileId} has unsaved changes.\n\nClose it without saving?`)) return false
+      set((state) => ({
+        files: updateFileContentInTree(state.files, fileId, onDisk),
+        unsavedFiles: without(state.unsavedFiles, fileId),
+      }))
+    }
+    get().closeFile(fileId)
+    dropEditorSessions(fileId)
+    return true
+  },
+
   closeFile: (fileId) =>
     set((state) => {
       const newOpenFiles = state.openFiles.filter((id) => id !== fileId)
@@ -462,8 +582,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   setActiveFile: (fileId) => set({ activeFileId: fileId }),
-  setFileContent: (fileId, content) => set((state) => ({ files: updateFileContentInTree(state.files, fileId, content) })),
+  setFileContent: (fileId, content) => {
+    // Its text is not the content of the file: saving it would destroy the file.
+    if (findNode(get().files, fileId)?.unavailable) return
+    set((state) => ({
+      files: updateFileContentInTree(state.files, fileId, content),
+      unsavedFiles: trackUnsaved(state, fileId, content),
+    }))
+  },
   setSyntaxForFile: (fileId, tree, symbols) => set((state) => ({ syntaxTrees: { ...state.syntaxTrees, [fileId]: tree }, symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
+  setSymbolsForFile: (fileId, symbols) => set((state) => ({ symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
   setDiagnosticsForFile: (fileId, diagnostics) => set((state) => ({ diagnosticsByFile: { ...state.diagnosticsByFile, [fileId]: diagnostics } })),
   toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
   toggleAiPanel: () => set((state) => ({ aiPanelVisible: !state.aiPanelVisible })),
@@ -540,7 +668,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }),
   setAiHealth: (status) => set({ aiHealth: status }),
-  setIndexingError: (error) => set({ indexingError: error }),
+  setWorkspaceProblem: (error) => set({ workspaceProblem: error }),
   setStorageQuotaExceeded: (exceeded) => set({ storageQuotaExceeded: exceeded }),
   setPerf: (metrics) => set({ perf: metrics }),
 
@@ -550,6 +678,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setEditorTheme: (theme) => set({ editorTheme: theme }),
   setEditorFontFamily: (font) => set({ editorFontFamily: font }),
   setIdeThemeColor: (color) => set({ ideThemeColor: color }),
+  setAetherServerPath: (path) => {
+    try {
+      window.localStorage.setItem(AETHER_SERVER_PATH_STORAGE_KEY, path)
+    } catch {
+      // Without storage, the setting lasts until the window closes.
+    }
+    set({ aetherServerPath: path })
+  },
+  setLanguageServer: (languageServer) => set({ languageServer }),
   setLspMode: (mode) =>
     set((state) => {
       const workspaceEnvironment = state.workspaceEnvironment
@@ -628,17 +765,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   createUntitledFile: () =>
     set((state) => {
-      const n = state._untitledCounter
+      // A workspace may already hold an Untitled file, which must not be overwritten.
+      let n = state._untitledCounter
+      while (findNode(state.files, `Untitled-${n}.aether`)) n++
       const name = `Untitled-${n}.aether`
+      // The id is the path under the root: that is where Save writes it.
+      const inWorkspace = state.workspaceRootPath !== null || state.workspaceHandle !== null
+      const folderId = !inWorkspace && findNode(state.files, 'src') ? 'src' : 'root'
       const file: FileNode = {
         id: name,
         name,
         type: 'file',
         language: 'aether',
-        parentId: 'src',
+        parentId: folderId,
         content: '',
       }
-      const nextFiles = insertFileIntoFolder(state.files, 'src', file)
+      const nextFiles = insertFileIntoFolder(state.files, folderId, file)
       return {
         files: nextFiles,
         activeFileId: file.id,
@@ -673,15 +815,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const nextFiles = updateFileContentInTree(state.files, fileId, change.proposedContent)
       const nextChanges = { ...state.worktreeChanges }
       delete nextChanges[fileId]
-      return { files: nextFiles, worktreeChanges: nextChanges }
+      return {
+        files: nextFiles,
+        worktreeChanges: nextChanges,
+        unsavedFiles: trackUnsaved(state, fileId, change.proposedContent),
+      }
     }),
 
   clearWorktree: () => set({ worktreeChanges: {} }),
 
   loadProjectFromDirectory: async (handle) => {
+    if (!mayDropWorkspace(get)) return
     set({ workspaceEnvironmentStatus: 'loading' })
     try {
-      const { files: newFiles, fileHandles: handles } = await readDirectoryRecursive(handle)
+      const { files: newFiles, fileHandles: handles, truncated } = await readDirectoryRecursive(handle)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -689,7 +836,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = handle.name || 'workspace'
       const overrides = await readWorkspaceOverridesFromRoot(handle)
@@ -699,8 +846,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       const runtimeEnv = get().runtimeEnvironment
       const resolved = resolveEnvironment(runtimeEnv, workspaceEnvironment)
+      clearEditorSessions()
       set({
         files: newFiles,
+        unsavedFiles: {},
+        workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: handles,
         workspaceHandle: handle,
         workspaceRootPath: null,
@@ -719,19 +869,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         projectSettings: null,
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
       })
       const project = await readProjectConfigFsa(handle).catch(() => null)
       if (project) set({ projectSettings: project })
     } catch (err) {
       console.error('loadProjectFromDirectory failed', err)
-      set({ indexingError: err instanceof Error ? err.message : 'Failed to load project', workspaceEnvironmentStatus: 'degraded' })
+      set({ workspaceProblem: err instanceof Error ? err.message : 'Failed to load project', workspaceEnvironmentStatus: 'degraded' })
     }
   },
 
   loadProjectFromNativePath: async (absolutePath) => {
+    if (!mayDropWorkspace(get)) return
     set({ workspaceEnvironmentStatus: 'loading' })
     try {
-      const { files: newFiles, rootPath, workspaceLabel } = await nativeLoadWorkspace(absolutePath)
+      const { files: newFiles, rootPath, workspaceLabel, truncated } = await nativeLoadWorkspace(absolutePath)
+      setRemoteFiles(null)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -739,7 +892,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = workspaceLabel
       const overrides = await readWorkspaceOverridesFromNativeRoot(rootPath)
@@ -749,8 +902,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       const runtimeEnv = get().runtimeEnvironment
       const resolved = resolveEnvironment(runtimeEnv, workspaceEnvironment)
+      clearEditorSessions()
       set({
         files: newFiles,
+        unsavedFiles: {},
+        workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: {},
         workspaceHandle: null,
         workspaceRootPath: rootPath,
@@ -769,25 +925,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         projectSettings: null,
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
       })
       const project = await readProjectConfig(rootPath).catch(() => null)
       if (project) set({ projectSettings: project })
     } catch (err) {
       console.error('loadProjectFromNativePath failed', err)
       set({
-        indexingError: err instanceof Error ? err.message : 'Failed to load project',
+        workspaceProblem: err instanceof Error ? err.message : 'Failed to load project',
         workspaceEnvironmentStatus: 'degraded',
       })
     }
   },
 
   saveFileToDisk: async (fileId) => {
+    flushPendingEdits()
+    if (findNode(get().files, fileId)?.unavailable) return false
+    const saved = (content: string) => set((state) => ({ unsavedFiles: trackSaved(state, fileId, content) }))
     const provider = get().activeProvider
     const rootPath = get().workspaceRootPath
     if (provider && rootPath) {
       try {
         const content = get().getFileContent(fileId)
         await provider.writeFile(rootPath, fileId.replaceAll('\\', '/'), content)
+        saved(content)
         return true
       } catch (err) {
         console.error('saveFileToDisk failed', err)
@@ -798,6 +959,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       try {
         const content = get().getFileContent(fileId)
         await nativeWriteFileRelative(rootPath, fileId.replaceAll('\\', '/'), content)
+        saved(content)
         return true
       } catch (err) {
         console.error('saveFileToDisk failed', err)
@@ -809,6 +971,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     try {
       const content = get().getFileContent(fileId)
       await writeFileContent(handle, content)
+      saved(content)
       return true
     } catch (err) {
       console.error('saveFileToDisk failed', err)
@@ -817,12 +980,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   saveFileAsInWorkspace: async (fileId, targetPath) => {
+    flushPendingEdits()
     const normalized = targetPath.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
     if (!normalized || normalized.includes('..')) return { ok: false, error: 'Invalid path' }
     const segments = normalized.split('/').filter(Boolean)
     const name = segments[segments.length - 1]
     if (!name) return { ok: false, error: 'Invalid file name' }
 
+    if (findNode(get().files, fileId)?.unavailable) return { ok: false, error: 'This file cannot be copied from here' }
     const content = get().getFileContent(fileId)
     const nativeRoot = get().workspaceRootPath
     if (nativeRoot) {
@@ -863,6 +1028,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           }
           return {
             files,
+            unsavedFiles: unsavedAfterSaveAs(state, fileId, normalized),
             activeFileId: normalized,
             openFiles,
             syntaxTrees,
@@ -927,6 +1093,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
         return {
           files,
+          unsavedFiles: unsavedAfterSaveAs(state, fileId, normalized),
           fileHandles: { ...state.fileHandles, [normalized]: fileHandle },
           activeFileId: normalized,
           openFiles,
@@ -1070,9 +1237,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       console.error('openWslFolder: not connected to WSL')
       return
     }
+    if (!mayDropWorkspace(get)) return
     try {
-      const { files: newFiles, rootPath, workspaceLabel } = await provider.loadTree(linuxPath)
+      const { files: newFiles, rootPath, workspaceLabel, truncated } = await provider.loadTree(linuxPath)
       if (_connectionEpoch !== epoch) return
+      setRemoteFiles(provider)
       const firstFileId = (() => {
         const flat: FileNode[] = []
         const visit = (n: FileNode) => {
@@ -1080,14 +1249,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           if (n.children) n.children.forEach(visit)
         }
         newFiles.forEach((root) => visit(root))
-        return flat[0]?.id ?? null
+        return (flat.find((f) => !f.unavailable) ?? flat[0])?.id ?? null
       })()
       const workspaceId = workspaceLabel
       const runtimeEnv = get().runtimeEnvironment
       const workspaceEnvironment: WorkspaceEnvironment = { workspaceId, overrides: {} }
       const resolved = resolveEnvironment(runtimeEnv, workspaceEnvironment)
+      clearEditorSessions()
       set({
         files: newFiles,
+        unsavedFiles: {},
+        workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: {},
         workspaceHandle: null,
         workspaceRootPath: rootPath,
@@ -1098,7 +1270,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         syntaxTrees: {},
         symbolsByFile: {},
         diagnosticsByFile: {},
-        indexingError: null,
         workspaceEnvironment,
         workspaceEnvironmentStatus: 'ready',
         aiMode: resolved.aiMode,
@@ -1107,6 +1278,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         resolvedEnvironment: resolved,
         remoteConnection: { ...conn, linuxRootPath: linuxPath },
         workspaceHasWindToml: treeHasWindToml(newFiles),
+        workspaceProblem: truncated ? TOO_MANY_FILES : null,
         projectSettings: null,
       })
       const project = await readProjectConfig(rootPath).catch(() => null)
@@ -1126,13 +1298,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   disconnectRemote: () => {
+    if (!mayDropWorkspace(get)) return
+    clearEditorSessions()
     ++_connectionEpoch
     const runtimeEnv = get().runtimeEnvironment
     const resolved = resolveEnvironment(runtimeEnv, null)
+    setRemoteFiles(null)
     set({
       remoteConnection: null,
       activeProvider: null,
       files: INITIAL_FILES,
+      unsavedFiles: {},
+      workspaceEpoch: get().workspaceEpoch + 1,
       fileHandles: {},
       workspaceHandle: null,
       workspaceRootPath: null,
@@ -1146,7 +1323,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       terminalPanelOpen: false,
       remotePickerOpen: false,
       wslFolderPromptOpen: false,
-      indexingError: null,
+      workspaceProblem: null,
       workspaceEnvironment: null,
       workspaceEnvironmentStatus: 'not_loaded',
       aiMode: resolved.aiMode,

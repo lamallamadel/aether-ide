@@ -1,145 +1,94 @@
 /**
- * Aether language completions for CodeMirror.
- * Provides keywords, built-in types, annotations, and code snippets.
+ * Aether completions for CodeMirror: keywords, types, attributes, templates and the names of
+ * the file. `aether-lsp` offers no completion yet.
  */
-import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { syntaxTree } from '@codemirror/language'
+import { KEYWORDS, DECLARATION_KEYWORDS, SCALAR_TYPES } from './tokenizer'
 
-interface CompletionItem {
-  label: string
-  type: string
-  detail?: string
-  info?: string
-  boost?: number
-  apply?: string
-}
+/** `${1:name}` marks a field to fill in, reached with Tab. */
+type Template = { label: string; type: string; detail?: string; boost?: number; template: string }
 
-const KEYWORD_COMPLETIONS: CompletionItem[] = [
-  { label: 'fn', type: 'keyword', detail: 'function', boost: 2, apply: 'fn ' },
-  { label: 'let', type: 'keyword', boost: 2, apply: 'let ' },
-  { label: 'mut', type: 'keyword', apply: 'mut ' },
-  { label: 'return', type: 'keyword', boost: 1 },
-  { label: 'if', type: 'keyword', boost: 1 },
-  { label: 'else', type: 'keyword' },
-  { label: 'while', type: 'keyword', apply: 'while ' },
-  { label: 'for', type: 'keyword', apply: 'for ' },
-  { label: 'match', type: 'keyword', apply: 'match ' },
-  { label: 'yield', type: 'keyword', detail: 'agent transition', boost: 2, apply: 'yield ' },
-  { label: 'spawn', type: 'keyword', detail: 'parallel task', boost: 1, apply: 'spawn ' },
-  { label: 'parallel_scope', type: 'keyword', detail: 'structured concurrency', boost: 1 },
-  { label: 'import', type: 'keyword', apply: 'import ' },
-  { label: 'package', type: 'keyword', apply: 'package ' },
-  { label: 'pub', type: 'keyword', apply: 'pub ' },
-  { label: 'extern', type: 'keyword', detail: 'FFI', apply: 'extern ' },
-  { label: 'async', type: 'keyword', apply: 'async ' },
-  { label: 'await', type: 'keyword', apply: 'await ' },
-  { label: 'try', type: 'keyword' },
-  { label: 'struct', type: 'keyword', detail: 'type declaration', boost: 1, apply: 'struct ' },
-  { label: 'state', type: 'keyword', detail: 'agent state', boost: 2, apply: 'state ' },
-  { label: 'enum', type: 'keyword', detail: 'enumeration', apply: 'enum ' },
-  { label: 'trait', type: 'keyword', apply: 'trait ' },
-  { label: 'impl', type: 'keyword', apply: 'impl ' },
-  { label: 'in', type: 'keyword' },
+const TYPE_TEMPLATES: Template[] = [
+  { label: 'Vec', type: 'type', detail: 'Vec<T>', template: 'Vec<${1:i32}>' },
+  { label: 'Map', type: 'type', detail: 'Map<K, V>', template: 'Map<${1:String}, ${2:i32}>' },
+  { label: 'Option', type: 'type', detail: 'Option<T>', template: 'Option<${1:i32}>' },
+  { label: 'Result', type: 'type', detail: 'Result<T, E>', template: 'Result<${1:i32}, ${2:i32}>' },
 ]
 
-const TYPE_COMPLETIONS: CompletionItem[] = [
-  { label: 'i32', type: 'type', detail: '32-bit integer' },
-  { label: 'i64', type: 'type', detail: '64-bit integer' },
-  { label: 'f32', type: 'type', detail: '32-bit float' },
-  { label: 'f64', type: 'type', detail: '64-bit float' },
-  { label: 'bool', type: 'type' },
-  { label: 'String', type: 'type' },
-  { label: 'Vector', type: 'type', detail: 'dynamic array', apply: 'Vector<>' },
-  { label: 'Map', type: 'type', detail: 'key-value map', apply: 'Map<>' },
-  { label: 'Set', type: 'type', detail: 'unique set', apply: 'Set<>' },
-  { label: 'Result', type: 'type', detail: 'Result<T, E>', apply: 'Result<>' },
-  { label: 'Transition', type: 'type', detail: 'agent transition' },
-  { label: 'void', type: 'type' },
+const AGENT_TEMPLATES: Template[] = [
+  { label: 'Next', type: 'constant', detail: 'go to a node', boost: 2, template: 'Next(Node::${1:Name}, ${2:s})' },
+  { label: 'Finish', type: 'constant', detail: 'end the agent', boost: 2, template: 'Finish(${1:s})' },
+  { label: 'Fault', type: 'constant', detail: 'go to an error node', template: 'Fault(Node::${1:Name}, ${2:s})' },
+  { label: 'Loop', type: 'constant', detail: 'run this node again', template: 'Loop(${1:s})' },
+  { label: 'Ok', type: 'constant', detail: 'success', template: 'Ok(${1:value})' },
+  { label: 'Err', type: 'constant', detail: 'error', template: 'Err(${1:error})' },
 ]
 
-const AGENT_COMPLETIONS: CompletionItem[] = [
-  { label: 'Next', type: 'constant', detail: 'transition to node', boost: 2, apply: 'Next(Node::' },
-  { label: 'Finish', type: 'constant', detail: 'agent completes', boost: 2, apply: 'Finish(' },
-  { label: 'Fault', type: 'constant', detail: 'agent error', apply: 'Fault(' },
-  { label: 'Loop', type: 'constant', detail: 'repeat current node', apply: 'Loop(' },
-  { label: 'Node', type: 'constant', detail: 'node reference', apply: 'Node::' },
-  { label: 'Ok', type: 'constant', detail: 'success result', apply: 'Ok(' },
-  { label: 'Err', type: 'constant', detail: 'error result', apply: 'Err(' },
+/** Only the attributes that the compiler implements. */
+const ATTRIBUTE_TEMPLATES: Template[] = [
+  { label: '@node', type: 'property', detail: 'agent node', boost: 3, template: '@node(tier = ${1:MID})' },
+  { label: '@reducer', type: 'property', detail: 'how branches merge a field', boost: 2, template: '@reducer(${1:sum})' },
+  { label: '@budget', type: 'property', detail: 'field that no node may lower', template: '@budget' },
+  { label: '@memory', type: 'property', detail: 'where a field is kept', template: '@memory(${1:archival})' },
+  { label: '@versioned', type: 'property', detail: 'version of a struct', template: '@versioned(schema_v = ${1:2})' },
+  { label: '@migration', type: 'property', detail: 'from one version to the next', template: '@migration(target = ${1:Name}, from_v = ${2:1}, to_v = ${3:2})' },
+  { label: '@realtime', type: 'property', detail: 'node without slow storage', template: '@realtime' },
+]
+
+const BLOCK_TEMPLATES: Template[] = [
+  { label: 'fn main', type: 'text', detail: 'program', boost: 3, template: 'fn main() -> i32 {\n    ${1:return 0}\n}' },
+  { label: 'state struct', type: 'text', detail: 'agent state', boost: 3, template: 'state struct ${1:Name} {\n    ${2:count}: ${3:i32},\n}' },
+  { label: '@node fn', type: 'text', detail: 'agent node', boost: 3, template: '@node(tier = ${1:MID})\nfn ${2:start}(mut ${4:s}: ${3:Name}) -> Transition {\n    yield Finish(${4:s})\n}' },
+  { label: 'parallel_scope block', type: 'text', detail: 'branches in parallel', boost: 2, template: 'parallel_scope {\n    spawn ${1:work}(${2:s}) => ${2:s}.${3:count}\n}' },
+  { label: 'struct block', type: 'text', detail: 'data', boost: 1, template: 'struct ${1:Point} {\n    ${2:x}: ${3:i32},\n}' },
+  { label: 'enum block', type: 'text', detail: 'choices', boost: 1, template: 'enum ${1:Shape} {\n    ${2:Circle}(${3:f64}),\n    ${4:Empty},\n}' },
+  { label: 'trait block', type: 'text', detail: 'interface', template: 'trait ${1:Area} {\n    fn ${2:size}(self) -> ${3:i32}\n}' },
+  { label: 'impl block', type: 'text', detail: 'methods of a type', template: 'impl ${1:Point} {\n    fn ${2:size}(self) -> ${3:i32} {\n        ${4:return 1}\n    }\n}' },
+  { label: 'match block', type: 'text', detail: 'one arm per case', boost: 1, template: 'match ${1:value} {\n    ${2:Circle(r)} => { ${3} }\n    _ => { ${4} }\n}' },
+  { label: 'extern fn', type: 'text', detail: 'C function', template: 'extern fn ${1:name}(${2:x}: ${3:i32}) -> ${4:i32}' },
+]
+
+const toCompletion = ({ template, ...completion }: Template): Completion => snippetCompletion(template, completion)
+
+const ATTRIBUTES = ATTRIBUTE_TEMPLATES.map(toCompletion)
+const TEMPLATED = [...TYPE_TEMPLATES, ...AGENT_TEMPLATES, ...BLOCK_TEMPLATES].map(toCompletion)
+const PLAIN: Completion[] = [
+  ...[...KEYWORDS, ...DECLARATION_KEYWORDS].map((label) => ({ label, type: 'keyword', boost: 1 })),
+  ...[...SCALAR_TYPES, 'Transition'].map((label) => ({ label, type: 'type' })),
+  { label: 'Node', type: 'constant', detail: 'Node::Name', apply: 'Node::' },
   { label: 'true', type: 'constant' },
   { label: 'false', type: 'constant' },
 ]
+const EVERYTHING = [...ATTRIBUTES, ...TEMPLATED, ...PLAIN]
+const KNOWN = new Set(EVERYTHING.map((c) => c.label))
 
-const ANNOTATION_COMPLETIONS: CompletionItem[] = [
-  { label: '@node', type: 'property', detail: 'agent node annotation', boost: 3, apply: '@node(tier=' },
-  { label: '@reducer', type: 'property', detail: 'state reducer', boost: 3, apply: '@reducer(' },
-]
+const MAX_SCANNED = 200_000
 
-const SNIPPET_COMPLETIONS: CompletionItem[] = [
-  {
-    label: 'state struct',
-    type: 'text',
-    detail: 'agent state declaration',
-    boost: 3,
-    apply: 'state struct ${1:Name} {\n    ${2:field}: ${3:i32},\n}\n',
-  },
-  {
-    label: '@node fn',
-    type: 'text',
-    detail: 'agent node function',
-    boost: 3,
-    apply: '@node(tier=${1:LOW})\nfn ${2:name}(mut state: ${3:State}) -> Transition {\n    yield Finish(state)\n}\n',
-  },
-  {
-    label: 'parallel_scope block',
-    type: 'text',
-    detail: 'structured concurrency',
-    boost: 2,
-    apply: 'parallel_scope {\n    spawn ${1:task}(${2:s}) => ${3:s.field}\n}\n',
-  },
-  {
-    label: 'extern fn',
-    type: 'text',
-    detail: 'FFI declaration',
-    boost: 1,
-    apply: 'extern fn ${1:name}(${2:args}) -> ${3:i32}\n',
-  },
-  {
-    label: 'trait block',
-    type: 'text',
-    detail: 'trait declaration',
-    apply: 'trait ${1:Name} {\n    fn ${2:method}(self) -> ${3:i32}\n}\n',
-  },
-  {
-    label: 'impl block',
-    type: 'text',
-    detail: 'impl block',
-    apply: 'impl ${1:Trait} for ${2:Type} {\n    fn ${3:method}(self) -> ${4:i32} {\n        ${5}\n    }\n}\n',
-  },
-]
-
-const ALL_COMPLETIONS: CompletionItem[] = [
-  ...KEYWORD_COMPLETIONS,
-  ...TYPE_COMPLETIONS,
-  ...AGENT_COMPLETIONS,
-  ...ANNOTATION_COMPLETIONS,
-  ...SNIPPET_COMPLETIONS,
-]
+/** Names written elsewhere in the file, except the one being typed. */
+function namesInFile(context: CompletionContext, from: number): Completion[] {
+  const names = new Set<string>()
+  const start = Math.max(0, context.pos - MAX_SCANNED)
+  const text = context.state.sliceDoc(start, context.pos + MAX_SCANNED)
+  for (const match of text.matchAll(/[A-Za-z_]\w{2,}/g)) {
+    if (start + match.index !== from && !KNOWN.has(match[0])) names.add(match[0])
+  }
+  return [...names].map((label) => ({ label, type: 'variable', boost: -1 }))
+}
 
 export function aetherCompletions(context: CompletionContext): CompletionResult | null {
-  // After @ → annotation completions only
-  const atMatch = context.matchBefore(/@\w*/)
-  if (atMatch) {
-    return {
-      from: atMatch.from,
-      options: ANNOTATION_COMPLETIONS,
-    }
-  }
+  const place = syntaxTree(context.state).resolveInner(context.pos, -1).name
+  if (/comment|string/i.test(place)) return null
 
-  const word = context.matchBefore(/[\w.@]*/)
-  if (!word?.text && !context.explicit) return null
+  const attribute = context.matchBefore(/@\w*/)
+  if (attribute) return { from: attribute.from, options: [...ATTRIBUTES, ...TEMPLATED.filter((c) => c.label.startsWith('@'))], validFor: /^@\w*$/ }
+
+  const word = context.matchBefore(/\w+/)
+  if (word && /^\d/.test(word.text)) return null
   const from = word?.from ?? context.pos
+  const afterDot = context.state.sliceDoc(Math.max(0, from - 1), from) === '.'
+  if (!word && !afterDot && !context.explicit) return null
 
-  return {
-    from,
-    options: ALL_COMPLETIONS,
-  }
+  const names = namesInFile(context, from)
+  return { from, options: afterDot ? names : [...EVERYTHING, ...names], validFor: /^\w*$/ }
 }

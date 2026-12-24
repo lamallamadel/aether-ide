@@ -22,6 +22,7 @@ vi.mock('../services/fileSystem/electronNativeWorkspace', () => ({
   nativeLoadWorkspace: vi.fn(),
   nativeReadTextRelative: vi.fn(),
   nativeWriteFileRelative: vi.fn(),
+  setRemoteFiles: vi.fn(),
 }))
 
 vi.mock('../services/fileSystem/fileSystemAccess', async (importOriginal) => {
@@ -61,6 +62,7 @@ beforeEach(() => {
     fileHandles: {},
     workspaceHandle: null,
     workspaceRootPath: null,
+    unsavedFiles: {},
     activeFileId: 'App.tsx',
     openFiles: ['App.tsx', 'main.tsx'],
     sidebarVisible: true,
@@ -272,13 +274,13 @@ describe('editorStore', () => {
     expect(getFileContent('App.tsx')).toBe('const x = 42')
   })
 
-  it('setCommandPaletteOpen, setIndexingError, setStorageQuotaExceeded, setPerf', () => {
-    const { setCommandPaletteOpen, setIndexingError, setStorageQuotaExceeded, setPerf } =
+  it('setCommandPaletteOpen, setWorkspaceProblem, setStorageQuotaExceeded, setPerf', () => {
+    const { setCommandPaletteOpen, setWorkspaceProblem, setStorageQuotaExceeded, setPerf } =
       useEditorStore.getState()
     setCommandPaletteOpen(true)
     expect(useEditorStore.getState().commandPaletteOpen).toBe(true)
-    setIndexingError('Index failed')
-    expect(useEditorStore.getState().indexingError).toBe('Index failed')
+    setWorkspaceProblem('Index failed')
+    expect(useEditorStore.getState().workspaceProblem).toBe('Index failed')
     setStorageQuotaExceeded(true)
     expect(useEditorStore.getState().storageQuotaExceeded).toBe(true)
     setPerf({ longTaskCount: 5, longTaskMaxMs: 100, slowFrameCount: 2, slowFrameMaxMs: 50 })
@@ -353,13 +355,13 @@ describe('editorStore', () => {
     expect(state.worktreeChanges).toEqual({})
   })
 
-  it('loadProjectFromDirectory met indexingError en cas d\'erreur', async () => {
+  it('loadProjectFromDirectory met workspaceProblem en cas d\'erreur', async () => {
     const { readDirectoryRecursive } = await import('../services/fileSystem/fileSystemAccess')
     ;(readDirectoryRecursive as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Access denied'))
     const { loadProjectFromDirectory } = useEditorStore.getState()
     const mockHandle = {} as FileSystemDirectoryHandle
     await loadProjectFromDirectory(mockHandle)
-    expect(useEditorStore.getState().indexingError).toBe('Access denied')
+    expect(useEditorStore.getState().workspaceProblem).toBe('Access denied')
   })
 
   it('saveFileToDisk retourne false sans handle', async () => {
@@ -521,7 +523,7 @@ describe('editorStore', () => {
     vi.mocked(nativeLoadWorkspace).mockRejectedValueOnce(new Error('disk'))
     const { loadProjectFromNativePath } = useEditorStore.getState()
     await loadProjectFromNativePath('/bad')
-    expect(useEditorStore.getState().indexingError).toBe('disk')
+    expect(useEditorStore.getState().workspaceProblem).toBe('disk')
     expect(useEditorStore.getState().workspaceEnvironmentStatus).toBe('degraded')
   })
 
@@ -568,5 +570,86 @@ describe('editorStore', () => {
     useEditorStore.getState().setDiagnosticsForFile('x.aether', [{ message: 'a', severity: 'error', line: 1 }])
     useEditorStore.getState().setDiagnosticsForFile('x.aether', [])
     expect(useEditorStore.getState().diagnosticsByFile['x.aether']).toEqual([])
+  })
+})
+
+describe('unsaved changes', () => {
+  const unsaved = () => Object.keys(useEditorStore.getState().unsavedFiles)
+
+  it('marks a file while its content differs from the disk', () => {
+    const { setFileContent, getFileContent } = useEditorStore.getState()
+    const original = getFileContent('App.tsx')
+    setFileContent('App.tsx', 'changed')
+    expect(unsaved()).toEqual(['App.tsx'])
+    setFileContent('App.tsx', original)
+    expect(unsaved()).toEqual([])
+  })
+
+  it('clears the mark after a save, but not if the save fails', async () => {
+    const { writeFileContent } = await import('../services/fileSystem/fileSystemAccess')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    useEditorStore.setState({ fileHandles: { 'App.tsx': {} as FileSystemFileHandle } })
+    const { setFileContent, saveFileToDisk } = useEditorStore.getState()
+    setFileContent('App.tsx', 'changed')
+    vi.mocked(writeFileContent).mockRejectedValueOnce(new Error('disk full'))
+    expect(await saveFileToDisk('App.tsx')).toBe(false)
+    expect(unsaved()).toEqual(['App.tsx'])
+    expect(await saveFileToDisk('App.tsx')).toBe(true)
+    expect(unsaved()).toEqual([])
+  })
+
+  it('keeps the mark when the user typed during the save', async () => {
+    const { writeFileContent } = await import('../services/fileSystem/fileSystemAccess')
+    useEditorStore.setState({ fileHandles: { 'App.tsx': {} as FileSystemFileHandle } })
+    const { setFileContent, saveFileToDisk } = useEditorStore.getState()
+    setFileContent('App.tsx', 'one')
+    vi.mocked(writeFileContent).mockImplementationOnce(async () => setFileContent('App.tsx', 'one two'))
+    await saveFileToDisk('App.tsx')
+    expect(useEditorStore.getState().unsavedFiles).toEqual({ 'App.tsx': 'one' })
+  })
+
+  it('asks before closing a modified file, and restores the saved content', () => {
+    const { setFileContent, requestCloseFile, getFileContent } = useEditorStore.getState()
+    const original = getFileContent('App.tsx')
+    setFileContent('App.tsx', 'changed')
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+    expect(requestCloseFile('App.tsx')).toBe(false)
+    expect(useEditorStore.getState().openFiles).toContain('App.tsx')
+    expect(getFileContent('App.tsx')).toBe('changed')
+    ask.mockReturnValueOnce(true)
+    expect(requestCloseFile('App.tsx')).toBe(true)
+    expect(useEditorStore.getState().openFiles).not.toContain('App.tsx')
+    expect(getFileContent('App.tsx')).toBe(original)
+    expect(unsaved()).toEqual([])
+    expect(requestCloseFile('main.tsx')).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+    ask.mockRestore()
+  })
+
+  it('asks before another folder replaces modified files', async () => {
+    const { setFileContent, loadProjectFromDirectory } = useEditorStore.getState()
+    setFileContent('App.tsx', 'changed')
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+    await loadProjectFromDirectory({ name: 'x' } as FileSystemDirectoryHandle)
+    expect(useEditorStore.getState().getFileContent('App.tsx')).toBe('changed')
+    ask.mockReturnValueOnce(true)
+    await loadProjectFromDirectory({ name: 'x' } as FileSystemDirectoryHandle)
+    expect(useEditorStore.getState().activeFileId).toBe('src/newfile.ts')
+    expect(unsaved()).toEqual([])
+    ask.mockRestore()
+  })
+
+  it('creates a new file in a workspace without a src folder, and never over an existing one', () => {
+    const existing: FileNode = { id: 'Untitled-1.aether', name: 'Untitled-1.aether', type: 'file', parentId: 'root', content: 'mine' }
+    useEditorStore.setState({
+      files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [existing] }],
+      workspaceRootPath: '/w',
+      _untitledCounter: 1,
+    })
+    useEditorStore.getState().createUntitledFile()
+    const { activeFileId, getFileContent, findNode } = useEditorStore.getState()
+    expect(activeFileId).toBe('Untitled-2.aether')
+    expect(findNode('Untitled-2.aether')?.parentId).toBe('root')
+    expect(getFileContent('Untitled-1.aether')).toBe('mine')
   })
 })

@@ -12,7 +12,10 @@ import { aetherCompletions } from './completions'
 const aetherStreamLanguage = StreamLanguage.define(aetherTokenizer)
 
 export function aether(): LanguageSupport {
-  return new LanguageSupport(aetherStreamLanguage, [aetherHighlighting])
+  return new LanguageSupport(aetherStreamLanguage, [
+    aetherHighlighting,
+    aetherStreamLanguage.data.of({ autocomplete: aetherCompletions }),
+  ])
 }
 
-export { aetherCompletions, aetherHighlighting }
+export { aetherHighlighting }

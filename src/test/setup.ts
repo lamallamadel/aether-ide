@@ -13,8 +13,6 @@ vi.mock('@huggingface/transformers', () => ({
 vi.mock('../services/workers/WorkerBridge', () => ({
   workerBridge: {
     postRequest: vi.fn((type: string) => {
-      if (type === 'INDEX_BUILD') return Promise.resolve({ docCount: 0 })
-      if (type === 'INDEX_SEARCH') return Promise.resolve({ results: [] })
       if (type === 'PARSE') return Promise.resolve({ tree: null, symbols: [] })
       return Promise.reject(new Error(`Unknown type: ${type}`))
     }),

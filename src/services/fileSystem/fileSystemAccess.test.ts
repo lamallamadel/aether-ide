@@ -69,9 +69,15 @@ describe('writeFileContent', () => {
   })
 })
 
+/** jsdom's File has no arrayBuffer. */
+const file = (text: string) => {
+  const bytes = new TextEncoder().encode(text)
+  return { size: bytes.length, arrayBuffer: () => Promise.resolve(bytes) }
+}
+
 describe('readDirectoryRecursive', () => {
   it('returns root structure with files and fileHandles', async () => {
-    const mockFile = { text: () => Promise.resolve('content') }
+    const mockFile = file('content')
     const fileHandle = {
       getFile: () => Promise.resolve(mockFile),
       kind: 'file' as const,
@@ -100,7 +106,7 @@ describe('readDirectoryRecursive', () => {
   })
 
   it('lit un sous-dossier et assigne la langue', async () => {
-    const mockFile = { text: () => Promise.resolve('py') }
+    const mockFile = file('py')
     const pyHandle = {
       kind: 'file' as const,
       name: 'main.py',
@@ -142,14 +148,14 @@ describe('readDirectoryRecursive', () => {
       }),
     } as unknown as FileSystemDirectoryHandle
     const { files } = await readDirectoryRecursive(dirHandle)
-    expect(files[0].children![0].content).toContain('Error reading')
+    expect(files[0].children![0]).toMatchObject({ content: '', unavailable: expect.any(String) })
   })
 
   it('respecte maxFiles', async () => {
     const mkFile = (name: string) => ({
       kind: 'file' as const,
       name,
-      getFile: () => Promise.resolve({ text: () => Promise.resolve('x') }),
+      getFile: () => Promise.resolve(file('x')),
     })
     const dirHandle = {
       kind: 'directory' as const,

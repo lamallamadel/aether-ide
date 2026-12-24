@@ -6,6 +6,8 @@ export interface FileNode {
   type: FileType
   language?: string
   content?: string
+  /** Why the file cannot be shown and edited: binary, too large… Its `content` is empty. */
+  unavailable?: string
   isOpen?: boolean
   children?: FileNode[]
   parentId?: string

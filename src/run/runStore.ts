@@ -78,6 +78,9 @@ export interface RunState {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const MAX_PIECES = 2000
+const MAX_OUTPUT_CHARS = 2_000_000
+
 const TERMINAL_TAB_ID = 'tab-terminal'
 
 function makeTerminalTab(sessionId: number): BottomPanelTab {
@@ -187,17 +190,23 @@ export const useRunStore = create<RunState>((set, get) => ({
     set((s) => {
       const inst = s.instances[instanceId]
       if (!inst) return s
-      const MAX_LINES = 2000
       const next = [...inst.outputLines, text]
-      const trimmed = next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next
-      return { instances: { ...s.instances, [instanceId]: { ...inst, outputLines: trimmed } } }
+      let size = next.reduce((sum, piece) => sum + piece.length, 0)
+      let drop = 0
+      while (drop < next.length - 1 && (next.length - drop > MAX_PIECES || size > MAX_OUTPUT_CHARS)) {
+        size -= next[drop++].length
+      }
+      const changed = { ...inst, outputLines: next.slice(drop), droppedPieces: (inst.droppedPieces ?? 0) + drop }
+      return { instances: { ...s.instances, [instanceId]: changed } }
     }),
 
   removeInstance: (id) =>
     set((s) => {
       const next = { ...s.instances }
       delete next[id]
-      return { instances: next }
+      const bottomTabs = s.bottomTabs.filter((t) => t.instanceId !== id)
+      const activeGone = !bottomTabs.some((t) => t.id === s.activeBottomTabId)
+      return { instances: next, bottomTabs, activeBottomTabId: activeGone ? (bottomTabs.at(-1)?.id ?? null) : s.activeBottomTabId }
     }),
 
   // ---- Bottom panel -------------------------------------------------------

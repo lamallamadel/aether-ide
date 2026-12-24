@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileText, Code2, Braces, Box, Image as ImageIcon, ListTree, Sparkles } from 'lucide-react'
-import type { MouseEvent } from 'react'
+import { memo, type MouseEvent } from 'react'
 import type { FileNode, FileType } from '../domain/fileNode'
 import { useEditorStore } from '../state/editorStore'
 import { useShallow } from 'zustand/react/shallow'
@@ -33,9 +33,9 @@ function FileIcon({ name, type, isActive }: { name: string; type: FileType; isAc
   return <FileText size={16} color={iconColor ?? 'rgb(156 163 175)'} strokeWidth={1.5} />
 }
 
-function FileTreeItem({ node, level = 0 }: { node: FileNode; level?: number }) {
-  const { toggleFolder, openFile, activeFileId } = useEditorStore()
-  const isActive = activeFileId === node.id
+const FileTreeItem = memo(function FileTreeItem({ node, level = 0 }: { node: FileNode; level?: number }) {
+  const isActive = useEditorStore((s) => s.activeFileId === node.id)
+  const { toggleFolder, openFile } = useEditorStore.getState()
 
   const handleClick = (e: MouseEvent) => {
     e.stopPropagation()
@@ -80,7 +80,7 @@ function FileTreeItem({ node, level = 0 }: { node: FileNode; level?: number }) {
       )}
     </div>
   )
-}
+})
 
 function OutlinePanel() {
   const { activeFileId, symbolsByFile, openFile } = useEditorStore(

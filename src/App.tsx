@@ -15,13 +15,14 @@ import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { useShallow } from 'zustand/react/shallow'
 import { useEditorStore } from './state/editorStore'
+import { flushPendingEdits } from './state/editorSessions'
 import { enableZeroEgress } from './services/security/networkGuard'
 import { startPerfMonitor } from './services/perf/perfMonitor'
-import { workerBridge } from './services/workers/WorkerBridge'
 import { vectorStore } from './services/db/VectorStore'
 import { THEME_COLORS } from './lib/theme'
 import { registerBuiltinExtensions } from './extensions/builtin/registerBuiltinExtensions'
 import { aetherLspClient } from './lsp/client/aetherLspClient'
+import { aetherLanguageServer } from './lsp/client/aetherLanguageServer'
 import { ExternalHttpLspTransport } from './lsp/client/externalTransport'
 import { yamlLspClient } from './lsp/client/yamlLspClient'
 import { extensionHost } from './extensions/host'
@@ -29,9 +30,8 @@ import { loadRuntimeEnvironment } from './config/environment'
 import { useRunStore } from './run/runStore'
 
 export default function App() {
-  const { files, activeFileId, terminalDock, workspaceRootPath, workspaceHandle, setCommandPaletteOpen, setGoToSymbolOpen, toggleSidebar, toggleAiPanel, openSettings, setSidebarView, aiMode, setPerf, setAiHealth, ideThemeColor, setIndexingError, lspMode, externalLspEndpoint, setRuntimeEnvironment, hasFileHandle, saveFileToDisk } =
+  const { activeFileId, terminalDock, workspaceRootPath, workspaceHandle, setCommandPaletteOpen, setGoToSymbolOpen, toggleSidebar, toggleAiPanel, openSettings, setSidebarView, aiMode, setPerf, setAiHealth, ideThemeColor, lspMode, externalLspEndpoint, setRuntimeEnvironment, hasFileHandle, saveFileToDisk } =
     useEditorStore(useShallow((s) => ({
-      files: s.files,
       activeFileId: s.activeFileId,
       terminalDock: s.terminalDock,
       workspaceRootPath: s.workspaceRootPath,
@@ -46,7 +46,6 @@ export default function App() {
       setPerf: s.setPerf,
       setAiHealth: s.setAiHealth,
       ideThemeColor: s.ideThemeColor,
-      setIndexingError: s.setIndexingError,
       lspMode: s.lspMode,
       externalLspEndpoint: s.externalLspEndpoint,
       setRuntimeEnvironment: s.setRuntimeEnvironment,
@@ -95,6 +94,8 @@ export default function App() {
     yamlLspClient.initialize().catch((e) => console.warn('YAML LSP init failed', e))
   }, [lspMode, externalLspEndpoint])
 
+  useEffect(() => aetherLanguageServer.follow(), [])
+
   useEffect(() => {
     if (!activeFileId) return
     const lower = activeFileId.toLowerCase()
@@ -102,33 +103,6 @@ export default function App() {
       extensionHost.activateByEvent('onLanguage:yaml').catch((e) => console.warn('YAML extension activation failed', e))
     }
   }, [activeFileId])
-
-  useEffect(() => {
-    // Indexing of Files (re-runs when files change, e.g. after Open Folder)
-    const flatFiles: { fileId: string; content: string }[] = []
-    const traverse = (nodes: typeof files) => {
-      for (const node of nodes) {
-        if (node.type === 'file') {
-          flatFiles.push({ fileId: node.id, content: node.content ?? '' })
-        }
-        if (node.children) traverse(node.children)
-      }
-    }
-    traverse(files)
-
-    console.log('App: Indexing...', { fileCount: flatFiles.length, files: flatFiles.map((f) => f.fileId) })
-
-    workerBridge
-      .postRequest('INDEX_BUILD', { files: flatFiles })
-      .then((res: unknown) => {
-        console.log('App: Indexing Complete:', res)
-        setIndexingError(null)
-      })
-      .catch((err: unknown) => {
-        console.error('App: Indexing Failed:', err)
-        setIndexingError(err instanceof Error ? err.message : 'Indexing failed')
-      })
-  }, [files, setIndexingError])
 
   // Load run configurations when workspace changes
   useEffect(() => {
@@ -140,6 +114,8 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // The editor already used this key.
+      if (e.defaultPrevented) return
       const target = e.target
       const isEditable =
         target instanceof HTMLElement &&
@@ -147,7 +123,12 @@ export default function App() {
           target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT')
-      if (isEditable) return
+      // Shortcuts work in the code editor. Other fields and the terminal keep their
+      // keys, except Ctrl+S, which only the terminal needs.
+      const inEditor = target instanceof Element && target.closest('.cm-editor') !== null
+      const inTerminal = target instanceof Element && target.closest('.xterm') !== null
+      const isSave = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !inTerminal
+      if (isEditable && !inEditor && !isSave) return
 
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
@@ -186,7 +167,8 @@ export default function App() {
         if (!activeFileId) return
         if (!hasFileHandle(activeFileId)) return
         void saveFileToDisk(activeFileId).then((ok) => {
-          if (!ok || !activeFileId.endsWith('.aether')) return
+          // aether-lsp already follows each change; its errors are better than these.
+          if (!ok || !activeFileId.endsWith('.aether') || aetherLanguageServer.handles(activeFileId)) return
           const ps = useEditorStore.getState().projectSettings
           if (!ps?.compileOnSave) return
           const content = useEditorStore.getState().getFileContent(activeFileId)
@@ -202,6 +184,15 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [activeFileId, hasFileHandle, openSettings, saveFileToDisk, setCommandPaletteOpen, setGoToSymbolOpen, setSidebarView, toggleAiPanel, toggleSidebar, toggleBottomPanel])
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushPendingEdits()
+      if (Object.keys(useEditorStore.getState().unsavedFiles).length > 0) e.preventDefault()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [])
 
   useEffect(() => {
     if (aiMode !== 'local') return
