@@ -10,7 +10,7 @@ Important context: this repository is currently a **frontend-only Vite + React**
 - [3. Security-sensitive configurations](#3-security-sensitive-configurations)
 - [4. Application settings](#4-application-settings)
   - [4.1 Runtime UI state (Zustand store defaults)](#41-runtime-ui-state-zustand-store-defaults)
-  - [4.2 Global Search settings (indexing & performance)](#42-global-search-settings-indexing--performance)
+  - [4.2 Global Search settings](#42-global-search-settings)
   - [4.3 Mission Control settings](#43-mission-control-settings)
   - [4.4 Tooling & system settings](#44-tooling--system-settings)
   - [4.5 Workspace project metadata (`.aether/`)](#45-workspace-project-metadata-aether)
@@ -53,7 +53,7 @@ There are no required runtime environment variables for this repository at prese
 ### Optional settings (current project)
 Most “settings” are internal defaults you can adjust by editing code/config files:
 - UI state defaults in [editorStore.ts](./src/state/editorStore.ts)
-- Search/index tuning in [GlobalSearch.tsx](./src/components/GlobalSearch.tsx) and [indexer.worker.ts](./src/workers/indexer.worker.ts)
+- Search tuning in [GlobalSearch.tsx](./src/components/GlobalSearch.tsx) and [textSearch.ts](./src/services/search/textSearch.ts)
 - Vitest setup in [vite.config.ts](./vite.config.ts)
 - Tailwind scanning in [tailwind.config.ts](./tailwind.config.ts)
 - Vercel SPA rewrite in [vercel.json](./vercel.json)
@@ -124,26 +124,19 @@ These values behave like **feature flags and default preferences**. They are int
 - No download fallback is used for `Save` or `Save As`.
 - Without an opened folder/workspace handle, saving is blocked and the user must run **Open Folder** first.
 
-### 4.2 Global Search settings (indexing & performance)
+### 4.2 Global Search settings
 Locations:
 - UI + filters: [GlobalSearch.tsx](./src/components/GlobalSearch.tsx)
-- Worker indexing/search: [indexer.worker.ts](./src/workers/indexer.worker.ts)
-- Index implementation: [tfidfIndex.ts](./src/services/indexing/tfidfIndex.ts)
+- Exact text search: [textSearch.ts](./src/services/search/textSearch.ts)
 
-These settings are currently **internal constants** (changed by code edits). They affect performance on large file sets.
+These settings are currently **internal constants** (changed by code edits).
 
-| Setting name | Type | Default | Description | Valid values / range | Example |
-|---|---|---:|---|---|---|
-| `search.debounceMs` | `number` | `150` | Debounce delay before issuing a search | `0..2000` | `300` |
-| `search.topK` | `number` | `50` | Maximum results returned from TF‑IDF search | `1..500` | `100` |
-| `index.maxLinesPerChunk` | `number` | `50` | Chunk size (in lines) for indexing long files | `10..500` | `100` |
-| `filters.scope` | `'all' \| 'open'` | `'all'` | Search across all files or only open tabs | `'all' \| 'open'` | `'open'` |
-| `filters.types` | `Record<string, boolean>` | `{ts:true,tsx:true,json:true,md:true}` | File extension filters | Any extension keys | `{ ts:true }` |
-| `worker.enabled` | `boolean` | `true` (if supported) | Uses Web Worker for indexing/search | `true \| false` | `false` |
-
-Examples:
-- To reduce CPU usage on big projects: increase debounce and decrease `topK`.
-- To improve relevance on long files: reduce `maxLinesPerChunk` for more granular chunks.
+| Constant | Type | Default | Description |
+|---|---|---:|---|
+| `DELAY_MS` | `number` | `150` | Delay after the last key before a search starts |
+| `MAX_RESULTS` | `number` | `1000` | Maximum results shown |
+| `MAX_TYPES` | `number` | `10` | Number of file type filters offered |
+| `SLICE_MS` | `number` | `10` | Time a search works before it lets the interface respond |
 
 ### 4.3 Mission Control settings
 Location: [MissionControl.tsx](./src/components/MissionControl.tsx)
@@ -280,11 +273,9 @@ Expose only non-sensitive flags to the client:
 
 ## 9. Performance tuning parameters
 
-Primary knobs (see [4.2](#42-global-search-settings-indexing--performance)):
-- Debounce delay
-- Result `topK`
-- Index chunk size (`maxLinesPerChunk`)
-- Worker usage
+Primary knobs (see [4.2](#42-global-search-settings)):
+- Search delay (`DELAY_MS`)
+- Maximum results (`MAX_RESULTS`)
 
 Build-time performance knobs (optional, Vite):
 - Use Vite’s default code-splitting and caching
