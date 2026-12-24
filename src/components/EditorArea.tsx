@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useRef, useState } from 'react'
 import { Command, FileCode, Puzzle, Play, Settings, Sparkles, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useEditorStore } from '../state/editorStore'
@@ -167,11 +167,6 @@ export function EditorArea() {
 
   const [metricsPrimary, setMetricsPrimary] = useState<EditorMetrics>(INITIAL_METRICS)
   const [metricsSecondary, setMetricsSecondary] = useState<EditorMetrics>(INITIAL_METRICS)
-
-  useEffect(() => {
-    setMetricsPrimary(INITIAL_METRICS)
-    setMetricsSecondary(INITIAL_METRICS)
-  }, [activeFileId])
 
   const handleMetricsPrimary = useCallback((m: EditorMetrics) => {
     setMetricsPrimary(m)

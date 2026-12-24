@@ -7,6 +7,10 @@ export type LspRange = { start: LspPosition; end: LspPosition }
 export type ProtocolDiagnostic = { range: LspRange; severity?: number; message: string }
 export type DocumentSymbol = { name: string; kind: number; range: LspRange; selectionRange: LspRange; children?: DocumentSymbol[] }
 
+export type Hover = { contents: string | { value: string } | Array<string | { value: string }>; range?: LspRange }
+export type Location = { uri: string; range: LspRange }
+export type TextEdit = { range: LspRange; newText: string }
+
 const normalized = (path: string) => path.replaceAll('\\', '/')
 
 export function fileUri(rootPath: string, fileId: string): string {
@@ -16,6 +20,39 @@ export function fileUri(rootPath: string, fileId: string): string {
     .map((part, i) => (i === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)))
     .join('/')
   return path.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
+}
+
+/** The path a file URI names, with `/` on every system. */
+export function pathOfUri(uri: string): string {
+  const encoded = uri.replace(/^file:\/\//, '')
+  let path = encoded
+  try {
+    path = decodeURIComponent(encoded)
+  } catch {
+    // Not escaped: used as it is.
+  }
+  return path.replace(/^\/([A-Za-z]:)/, '$1')
+}
+
+/** The id of a file in the open folder, or null if it is elsewhere. */
+export function fileIdOfUri(rootPath: string, uri: string): string | null {
+  const root = `${normalized(rootPath).replace(/\/+$/, '')}/`
+  const path = pathOfUri(uri)
+  const windows = /^[A-Za-z]:/.test(root)
+  const inside = windows ? path.toLowerCase().startsWith(root.toLowerCase()) : path.startsWith(root)
+  return inside ? path.slice(root.length) : null
+}
+
+export type HoverPart = { code: boolean; text: string }
+
+/** Splits an answer in Markdown into code blocks and plain text. */
+export function hoverParts({ contents }: Hover): HoverPart[] {
+  const list = Array.isArray(contents) ? contents : [contents]
+  const markdown = list.map((c) => (typeof c === 'string' ? c : c.value)).join('\n\n')
+  return markdown
+    .split(/^```/m)
+    .map((text, i) => ({ code: i % 2 === 1, text: (i % 2 === 1 ? text.replace(/^[^\n]*\n/, '') : text).trim() }))
+    .filter((part) => part.text !== '')
 }
 
 /** Servers may escape other characters than we do, so URIs are compared once decoded. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileNode } from '../../domain/fileNode'
 import { parseFileContent } from '../../services/syntax/syntaxClient'
+import { registerPendingEdits } from '../../state/editorSessions'
 import { useEditorStore } from '../../state/editorStore'
 import { aetherLanguageServer } from './aetherLanguageServer'
 
@@ -179,6 +180,22 @@ describe('aetherLanguageServer', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(server.spawned).toHaveLength(4)
     expect(store().languageServer).toEqual({ status: 'failed', detail: 'crash' })
+  })
+
+  it('asks about the current text, and refuses when the file is not followed', async () => {
+    const server = fakeDesktop()
+    unfollow = aetherLanguageServer.follow()
+    await settle()
+    expect(aetherLanguageServer.ready('a.aether')).toBe(true)
+    const unregister = registerPendingEdits(() => store().setFileContent('a.aether', 'typed'))
+    const answer = aetherLanguageServer.definition('a.aether', { line: 0, character: 1 })
+    unregister()
+    const [change, , request] = server.sent.slice(-3)
+    expect(change).toMatchObject({ method: 'textDocument/didChange', params: { contentChanges: [{ text: 'typed' }] } })
+    expect(request.params).toEqual({ textDocument: { uri: 'file:///w/a.aether' }, position: { line: 0, character: 1 } })
+    server.say({ id: request.id, result: [{ uri: 'file:///w/sub/b.aether', range: problem.range }] })
+    expect(await answer).toEqual({ fileId: 'sub/b.aether', path: '/w/sub/b.aether', position: { line: 0, character: 1 } })
+    await expect(aetherLanguageServer.hover('b.aether', { line: 0, character: 0 })).rejects.toThrow('not running')
   })
 
   it('refuses requests from the server, and does not wait for ever', async () => {

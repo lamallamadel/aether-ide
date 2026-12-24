@@ -88,6 +88,20 @@ export function CommandPalette() {
         action: () => toggleAiPanel(),
       },
       {
+        id: 'cmd-definition',
+        name: 'Go to Definition',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().executeEditorCommand('goToDefinition'),
+      },
+      {
+        id: 'cmd-format',
+        name: 'Format Document',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().executeEditorCommand('formatDocument'),
+      },
+      {
         id: 'cmd-search',
         name: 'Global Search',
         type: 'command' as const,

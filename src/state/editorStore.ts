@@ -44,7 +44,7 @@ export interface RemoteConnection {
 
 
 /** Commands exécutables depuis le MenuBar vers CodeMirror */
-export type EditorCommand = 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'selectAll' | 'findInFile'
+export type EditorCommand = 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'selectAll' | 'findInFile' | 'goToDefinition' | 'formatDocument'
 
 /** Split éditeur : colonnes (côte à côte) ou lignes (empilé). */
 export type EditorSplitMode = 'none' | 'columns' | 'rows'
@@ -127,6 +127,9 @@ export interface EditorState {
   /** Path of `aether-lsp`; empty to search for it. */
   aetherServerPath: string
   languageServer: LanguageServerState
+  /** Where the active editor must put its cursor, until it has done so. */
+  revealTarget: { fileId: string; line: number; character: number } | null
+  announcement: string
   runtimeEnvironment: RuntimeEnvironment
   workspaceEnvironment: WorkspaceEnvironment | null
   workspaceEnvironmentStatus: WorkspaceEnvironmentStatus
@@ -155,6 +158,11 @@ export interface EditorState {
 
   toggleFolder: (folderId: string) => void
   openFile: (fileId: string) => void
+  /** Opens a file and puts the cursor at a place in it, counted from 0. */
+  openFileAt: (fileId: string, position: { line: number; character: number }) => void
+  revealDone: () => void
+  /** Shows a short message in the menu bar. */
+  announce: (message: string, durationMs?: number) => void
   closeFile: (fileId: string) => void
   /** Closes a file, after asking if it has unsaved changes. Returns false if the user kept it open. */
   requestCloseFile: (fileId: string) => boolean
@@ -436,6 +444,8 @@ const upsertFileInWorkspaceTree = (nodes: FileNode[], filePath: string, content:
   })
 }
 
+let announcementTimer: number | undefined
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   files: INITIAL_FILES,
   fileHandles: {} as Record<string, FileSystemFileHandle>,
@@ -481,6 +491,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   externalLspEndpoint: '',
   aetherServerPath: storedServerPath(),
   languageServer: { status: 'off' },
+  revealTarget: null,
+  announcement: '',
   runtimeEnvironment: { mode: 'development', aiMode: 'cloud', lspMode: 'embedded', externalLspEndpoint: '' },
   workspaceEnvironment: null,
   workspaceEnvironmentStatus: 'not_loaded',
@@ -518,6 +530,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         openFiles: isAlreadyOpen ? state.openFiles : [...state.openFiles, fileId],
       }
     }),
+
+  openFileAt: (fileId, position) => {
+    get().openFile(fileId)
+    set({ revealTarget: { fileId, ...position } })
+  },
+  revealDone: () => set({ revealTarget: null }),
+  announce: (message, durationMs = 2000) => {
+    window.clearTimeout(announcementTimer)
+    set({ announcement: message })
+    announcementTimer = window.setTimeout(() => set({ announcement: '' }), durationMs)
+  },
 
   requestCloseFile: (fileId) => {
     flushPendingEdits()

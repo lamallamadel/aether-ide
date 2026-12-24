@@ -17,6 +17,8 @@ import type { EditorMetrics } from './EditorPositionBar'
 import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
 import { flushPendingEdits, getEditorSession, keepEditorSession, registerPendingEdits } from '../state/editorSessions'
+import { aetherServerFeatures, formatDocument, goToDefinition } from './aetherServerFeatures'
+import { offsetAt, smallestChange } from './textChanges'
 import { useShallow } from 'zustand/react/shallow'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
@@ -81,14 +83,10 @@ const EMPTY_SYMBOLS: ExtractedSymbol[] = []
 const EMPTY_DIAGNOSTICS: LspDiagnostic[] = []
 
 function lspDiagnosticsToCodeMirror(doc: Text, diags: LspDiagnostic[]): Diagnostic[] {
-  const offset = (line: number, character: number) => {
-    const l = doc.line(Math.max(1, Math.min(line + 1, doc.lines)))
-    return Math.min(l.from + character, l.to)
-  }
   return diags.map((d) => {
     const line = doc.line(Math.max(1, Math.min(d.line, doc.lines)))
-    const from = d.range ? offset(d.range.start.line, d.range.start.character) : line.from
-    const to = d.range ? offset(d.range.end.line, d.range.end.character) : line.to
+    const from = d.range ? offsetAt(doc, d.range.start) : line.from
+    const to = d.range ? offsetAt(doc, d.range.end) : line.to
     return { from, to: Math.max(from, to), severity: d.severity, message: d.message }
   })
 }
@@ -249,17 +247,6 @@ const metricsOf = (state: EditorState): EditorMetrics => {
 const textForDisk = (state: EditorState, crlf: boolean): string =>
   crlf ? state.doc.toString().replace(/\n/g, '\r\n') : state.doc.toString()
 
-/** The one replacement that turns `from` into `to`, so that the cursor and the undo history survive. */
-const smallestChange = (from: string, to: string): { from: number; to: number; insert: string } | null => {
-  if (from === to) return null
-  const shortest = Math.min(from.length, to.length)
-  let start = 0
-  while (start < shortest && from[start] === to[start]) start++
-  let end = 0
-  while (end < shortest - start && from[from.length - 1 - end] === to[to.length - 1 - end]) end++
-  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) }
-}
-
 const minimapExtension = (enabled: boolean) =>
   showMinimap.of(
     enabled
@@ -391,7 +378,7 @@ export function CodeEditor(props: {
 
   /** Everything that belongs to this editor and not to the file. */
   const configEffects = () => [
-    listenerCompartment.reconfigure(listener),
+    listenerCompartment.reconfigure([listener, aetherServerFeatures(() => shownFileRef.current)]),
     languageCompartment.reconfigure([language]),
     themeCompartment.reconfigure(baseTheme),
     wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
@@ -451,6 +438,8 @@ export function CodeEditor(props: {
         if (cmd === 'selectAll') return selectAll(view)
         if (cmd === 'findInFile') return openSearchPanel(view)
         view.focus()
+        if (cmd === 'goToDefinition') return goToDefinition(view, shownFileRef.current)
+        if (cmd === 'formatDocument') return formatDocument(view, shownFileRef.current)
         return cmd === 'paste' ? pasteFromClipboard(view) : copyToClipboard(view, cmd === 'cut')
       } catch {
         return false
@@ -532,6 +521,16 @@ export function CodeEditor(props: {
     view?.dispatch(setDiagnostics(view.state, lspDiagnosticsToCodeMirror(view.state.doc, lspDiagnostics)))
   }, [lspDiagnostics, fileId])
 
+  const reveal = useEditorStore((s) => (s.activeEditorPane === paneId ? s.revealTarget : null))
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || !reveal || reveal.fileId !== fileId) return
+    const pos = offsetAt(view.state.doc, reveal)
+    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
+    view.focus()
+    useEditorStore.getState().revealDone()
+  }, [reveal, fileId])
+
   useEffect(() => {
     const onGotoSymbol = (event: Event) => {
       const custom = event as CustomEvent<{ fileId: string; startIndex: number }>
@@ -539,7 +538,9 @@ export function CodeEditor(props: {
       if (!detail || detail.fileId !== fileId) return
       const view = viewRef.current
       if (!view) return
-      const pos = Math.max(0, Math.min(detail.startIndex, view.state.doc.length))
+      // The index counts the characters of the file; the editor keeps one per line end.
+      const before = useEditorStore.getState().getFileContent(detail.fileId).slice(0, detail.startIndex)
+      const pos = Math.max(0, Math.min(before.replace(/\r\n/g, '\n').length, view.state.doc.length))
       view.dispatch({
         selection: { anchor: pos },
         scrollIntoView: true,

@@ -197,7 +197,8 @@ export default function App() {
         if (!activeFileId) return
         if (!hasFileHandle(activeFileId)) return
         void saveFileToDisk(activeFileId).then((ok) => {
-          if (!ok || !activeFileId.endsWith('.aether')) return
+          // aether-lsp already follows each change; its errors are better than these.
+          if (!ok || !activeFileId.endsWith('.aether') || aetherLanguageServer.handles(activeFileId)) return
           const ps = useEditorStore.getState().projectSettings
           if (!ps?.compileOnSave) return
           const content = useEditorStore.getState().getFileContent(activeFileId)

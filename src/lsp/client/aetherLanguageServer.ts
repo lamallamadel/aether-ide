@@ -4,18 +4,27 @@
  * Without the server, the embedded analyser goes on as before (see `useFileSync`).
  */
 import { parseFileContent } from '../../services/syntax/syntaxClient'
+import { flushPendingEdits } from '../../state/editorSessions'
 import { useEditorStore, type EditorState } from '../../state/editorStore'
 import { LspConnection } from './lspConnection'
 import {
+  fileIdOfUri,
   fileUri,
+  pathOfUri,
   sameUri,
   toEditorDiagnostics,
   toEditorSymbols,
   type DocumentSymbol,
+  type Hover,
+  type Location,
+  type LspPosition,
   type ProtocolDiagnostic,
+  type TextEdit,
 } from './lspConversion'
 
 type Target = { rootPath: string; distro?: string; serverPath?: string }
+/** `fileId` is null when the definition is outside the open folder, as in the standard library. */
+export type Definition = { fileId: string | null; path: string; position: LspPosition }
 type OpenDocument = { uri: string; version: number; text: string }
 
 const RESTART_DELAYS_MS = [500, 2000, 5000]
@@ -41,7 +50,7 @@ function targetFor(s: EditorState): Target | null {
 
 class AetherLanguageServer {
   private connection: LspConnection | null = null
-  private ready = false
+  private running = false
   private target: Target | null = null
   private targetKey = 'null'
   private readonly documents = new Map<string, OpenDocument>()
@@ -86,6 +95,36 @@ class AetherLanguageServer {
     this.update()
   }
 
+  /** True if the server can answer about this file now. */
+  ready(fileId: string): boolean {
+    return this.running && this.documents.has(fileId)
+  }
+
+  hover(fileId: string, position: LspPosition): Promise<Hover | null> {
+    return this.ask<Hover | null>('textDocument/hover', fileId, { position })
+  }
+
+  async definition(fileId: string, position: LspPosition): Promise<Definition | null> {
+    const rootPath = this.target?.rootPath ?? ''
+    const answer = await this.ask<Location | Location[] | null>('textDocument/definition', fileId, { position })
+    const location = Array.isArray(answer) ? answer[0] : answer
+    if (!location) return null
+    return { fileId: fileIdOfUri(rootPath, location.uri), path: pathOfUri(location.uri), position: location.range.start }
+  }
+
+  async formatting(fileId: string): Promise<TextEdit[]> {
+    const options = { tabSize: 4, insertSpaces: true }
+    return (await this.ask<TextEdit[] | null>('textDocument/formatting', fileId, { options })) ?? []
+  }
+
+  private ask<T>(method: string, fileId: string, params: object): Promise<T> {
+    // The server must know the text the position refers to.
+    flushPendingEdits()
+    const document = this.documents.get(fileId)
+    if (!this.running || !this.connection || !document) return Promise.reject(new Error('aether-lsp is not running'))
+    return this.connection.request<T>(method, { textDocument: { uri: document.uri }, ...params })
+  }
+
   private update() {
     const state = useEditorStore.getState()
     const target = targetFor(state)
@@ -99,7 +138,7 @@ class AetherLanguageServer {
       if (!target && hadServer) this.useEmbeddedAnalyser()
     }
     if (!this.target) return
-    if (this.ready) this.sendDocuments()
+    if (this.running) this.sendDocuments()
     // Nothing runs until an Aether file is open.
     else if (!this.connection && this.restartTimer === null && this.status() === 'off' && openAetherFiles(state).length > 0) {
       void this.start(this.target)
@@ -144,7 +183,7 @@ class AetherLanguageServer {
     }
     if (this.connection !== connection) return
     connection.notify('initialized', {})
-    this.ready = true
+    this.running = true
     useEditorStore.getState().setLanguageServer({ status: 'running' })
     this.sendDocuments()
   }
@@ -154,7 +193,7 @@ class AetherLanguageServer {
     this.restartTimer = null
     this.connection?.dispose()
     this.connection = null
-    this.ready = false
+    this.running = false
     this.documents.clear()
     if (this.status() !== 'off') useEditorStore.getState().setLanguageServer({ status: 'off' })
   }
@@ -163,7 +202,7 @@ class AetherLanguageServer {
     // Electron adds the name of its channel in front of the message.
     const detail = reason.replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
     this.connection = null
-    this.ready = false
+    this.running = false
     this.documents.clear()
     if (Date.now() - this.startedAt > HEALTHY_AFTER_MS) this.failures = 0
     const missing = /not found|ENOENT|EACCES/.test(detail)

@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { fileUri, sameUri, toEditorSymbols } from './lspConversion'
+import { fileIdOfUri, fileUri, hoverParts, pathOfUri, sameUri, toEditorSymbols } from './lspConversion'
 
 describe('file URIs', () => {
   it('escapes names and accepts Windows folders', () => {
     expect(fileUri('/home/a b', 'src/é#1.aether')).toBe('file:///home/a%20b/src/%C3%A9%231.aether')
     expect(fileUri('C:\\work\\', 'src\\m.aether')).toBe('file:///C:/work/src/m.aether')
+  })
+
+  it('finds the file of the open folder again', () => {
+    expect(fileIdOfUri('/home/a b/', fileUri('/home/a b', 'src/é#1.aether'))).toBe('src/é#1.aether')
+    expect(fileIdOfUri('C:\\work', 'file:///c%3A/work/src/m.aether')).toBe('src/m.aether')
+    expect(fileIdOfUri('/w', 'file:///w2/a.aether')).toBeNull()
+    expect(pathOfUri('file:///lib/a%20b.aether')).toBe('/lib/a b.aether')
   })
 
   it('compares them once decoded', () => {
@@ -28,4 +35,12 @@ it('turns nested symbols into offsets', () => {
     { kind: 'class', name: 'A', startIndex: 5, endIndex: text.length },
     { kind: 'function', name: 'f', startIndex: text.indexOf('f()'), endIndex: text.indexOf('{}') + 2 },
   ])
+})
+
+it('separates code from text in a hover', () => {
+  expect(hoverParts({ contents: { value: '```aether\nx: i32\n```\nA *note*' } })).toEqual([
+    { code: true, text: 'x: i32' },
+    { code: false, text: 'A *note*' },
+  ])
+  expect(hoverParts({ contents: '' })).toEqual([])
 })

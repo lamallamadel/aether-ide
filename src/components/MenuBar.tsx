@@ -98,7 +98,8 @@ export function MenuBar() {
 
   const [activeMenu, setActiveMenu] = useState<MenuKey | null>(null)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [announcement, setAnnouncement] = useState('')
+  const announcement = useEditorStore((s) => s.announcement)
+  const announce = useEditorStore((s) => s.announce)
   const rootRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const menuButtonRefs = useRef<Record<MenuKey, HTMLButtonElement | null>>({
@@ -112,11 +113,6 @@ export function MenuBar() {
     Preferences: null,
     Help: null,
   })
-
-  const announce = (msg: string) => {
-    setAnnouncement(msg)
-    window.setTimeout(() => setAnnouncement(''), 2000)
-  }
 
   const menus: Record<MenuKey, MenuItem[]> = useMemo(
     () => ({
@@ -217,6 +213,8 @@ export function MenuBar() {
         { kind: 'action', id: 'edit-paste', label: 'Paste', action: () => executeEditorCommand('paste') || announce('Focus the editor first') },
         { kind: 'separator', id: 'edit-sep-2' },
         { kind: 'action', id: 'edit-find', label: 'Find', action: () => executeEditorCommand('findInFile') || setGlobalSearchOpen(true) },
+        { kind: 'separator', id: 'edit-sep-3' },
+        { kind: 'action', id: 'edit-format', label: 'Format Document', action: () => executeEditorCommand('formatDocument') || announce('Focus the editor first') },
       ],
       Selection: [
         { kind: 'action', id: 'sel-all', label: 'Select All', action: () => executeEditorCommand('selectAll') || announce('Focus the editor first') },
@@ -256,6 +254,7 @@ export function MenuBar() {
         { kind: 'action', id: 'view-settings', label: 'Open Settings', action: () => openSettings({ open: true }) },
       ],
       Go: [
+        { kind: 'action', id: 'go-definition', label: 'Go to Definition', action: () => executeEditorCommand('goToDefinition') || announce('Focus the editor first') },
         { kind: 'action', id: 'go-file', label: 'Go to File...', action: () => setCommandPaletteOpen(true) },
         { kind: 'action', id: 'go-symbol', label: 'Go to Symbol...', action: () => setGoToSymbolOpen(true, 'all') },
         { kind: 'action', id: 'go-class', label: 'Go to Class...', action: () => setGoToSymbolOpen(true, 'class') },
@@ -350,6 +349,7 @@ export function MenuBar() {
       editorMinimap,
       toggleEditorMinimap,
       executeEditorCommand,
+      announce,
       setEditorSplit,
       editorSplit,
       setTerminalDock,
