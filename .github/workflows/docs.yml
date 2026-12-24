@@ -51,13 +51,12 @@ jobs:
           args: >-
             --verbose
             --no-progress
-            --exclude-mail
             --retry-wait-time 2
             --max-retries 2
             --accept 200,206,301,302,429
-            --exclude-path docs/archive/**
+            --exclude-path '^(\./)?docs/archive/'
             README.md
             settings.md
             CONTRIBUTING.md
-            docs/**/*.md
+            'docs/**/*.md'
             DOC_REVIEW_2026-03-31.md
