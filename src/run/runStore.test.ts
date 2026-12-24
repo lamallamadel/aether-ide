@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useRunStore } from './runStore'
 import type { RunInstance } from './types'
+// The run store loads it late, which could be after the last test.
+import '../state/editorStore'
 
 function makeInstance(overrides: Partial<RunInstance> = {}): RunInstance {
   return {

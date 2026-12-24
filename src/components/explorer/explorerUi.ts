@@ -1,7 +1,8 @@
 import { create } from 'zustand'
-import { isInside, movedId } from '../../domain/fileTree'
+import { isInside, movedId, outermost } from '../../domain/fileTree'
 import type { RunConfiguration } from '../../run/types'
 import { useRunStore } from '../../run/runStore'
+import { readDrop } from '../../services/fileSystem/droppedEntries'
 import { useEditorStore } from '../../state/editorStore'
 
 export type EditKind = 'rename' | 'newFolder' | 'newFile'
@@ -14,7 +15,12 @@ interface ExplorerUi {
   /** The name being typed: of an entry, or of a new one in the folder `id`. */
   editing: Editing | null
   menu: { id: string; x: number; y: number } | null
-  dragged: string | null
+  selected: ReadonlySet<string>
+  /** Where a selection with Shift starts. */
+  anchor: string | null
+  /** What Paste will move. */
+  cut: string[]
+  dragged: string[]
   /** The folder that would receive what is dragged. */
   dropFolder: string | null
   setMenu: (menu: ExplorerUi['menu']) => void
@@ -24,7 +30,10 @@ interface ExplorerUi {
 export const useExplorerUi = create<ExplorerUi>((set) => ({
   editing: null,
   menu: null,
-  dragged: null,
+  selected: new Set(),
+  anchor: null,
+  cut: [],
+  dragged: [],
   dropFolder: null,
   setMenu: (menu) => set({ menu }),
   stopEditing: () => set({ editing: null }),
@@ -50,27 +59,96 @@ export function startRename(id: string) {
   if (id !== 'root' && hasFolder()) useExplorerUi.setState({ editing: { kind: 'rename', id } })
 }
 
-export async function removeEntry(id: string) {
-  if (id === 'root' || !hasFolder()) return
-  const error = await store().deleteEntry(id)
+export async function removeEntries(ids: string[]) {
+  if (outermost(ids).length === 0 || !hasFolder()) return
+  const error = await store().deleteEntries(ids)
   if (error) store().announce(error, 6000)
 }
 
-/** Whether what is dragged can go into this folder; it may already be there. */
-export function canDrop(folderId: string): boolean {
-  const { dragged } = useExplorerUi.getState()
-  return dragged !== null && !isInside(folderId, dragged) && (store().findNode(dragged)?.parentId ?? 'root') !== folderId
+/** Rows on screen, from top to bottom. */
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-entry]')]
+const shownIds = () => rows().map((row) => row.dataset.entry!)
+
+export function select(ids: string[]) {
+  useExplorerUi.setState({ selected: new Set(ids), anchor: ids[0] ?? null })
 }
 
-export async function dropInto(folderId: string) {
+export function toggleSelected(id: string) {
+  const selected = new Set(useExplorerUi.getState().selected)
+  if (!selected.delete(id)) selected.add(id)
+  useExplorerUi.setState({ selected, anchor: id })
+}
+
+/** From the last entry that was chosen alone to this one. */
+export function selectRange(id: string) {
+  const shown = shownIds()
+  const from = Math.max(shown.indexOf(useExplorerUi.getState().anchor ?? id), 0)
+  const to = shown.indexOf(id)
+  useExplorerUi.setState({ selected: new Set(shown.slice(Math.min(from, to), Math.max(from, to) + 1)) })
+}
+
+/** What an action on this row is about: the whole selection if the row is part of it. */
+export function targetsOf(id: string): string[] {
+  const { selected } = useExplorerUi.getState()
+  return outermost(selected.has(id) ? [...selected] : [id]).filter((target) => store().findNode(target))
+}
+
+export const folderOf = (id: string) => {
+  const node = store().findNode(id)
+  return node?.type === 'folder' ? id : (node?.parentId ?? 'root')
+}
+
+/** The rows were drawn again elsewhere: the keyboard goes on from there. */
+function focusRow(id: string) {
+  window.setTimeout(() => {
+    const active = document.activeElement
+    if (active && active !== document.body && !active.closest('[data-entry]')) return
+    rows().find((row) => row.dataset.entry === id)?.focus()
+  })
+}
+
+async function move(ids: string[], folderId: string) {
+  if (!hasFolder()) return
+  const moved = await store().moveEntries(ids, folderId)
+  if (moved.length === 0) return
+  for (const { from, to } of moved) updateRunConfigurations(from, to)
+  select(moved.map((m) => m.to))
+  focusRow(moved[0].to)
+}
+
+export function cut(id: string) {
+  const ids = targetsOf(id)
+  if (ids.length === 0 || !hasFolder()) return
+  useExplorerUi.setState({ cut: ids })
+  store().announce(`${ids.length} item${ids.length === 1 ? '' : 's'} cut. Paste in a folder to move.`, 4000)
+}
+
+export async function paste(id: string) {
+  const { cut: ids } = useExplorerUi.getState()
+  if (ids.length === 0) return
+  useExplorerUi.setState({ cut: [] })
+  await move(ids, folderOf(id))
+}
+
+const hasFiles = (data: DataTransfer) => [...data.types].includes('Files')
+
+/** How what is dragged would come into this folder, or null if it cannot. */
+export function dropEffect(folderId: string, data: DataTransfer): 'move' | 'copy' | null {
   const { dragged } = useExplorerUi.getState()
-  const allowed = canDrop(folderId)
-  useExplorerUi.setState({ dragged: null, dropFolder: null })
-  if (!dragged || !allowed || !hasFolder()) return
-  const error = await store().moveEntry(dragged, folderId)
-  if (error) return store().announce(error, 6000)
-  const name = dragged.slice(dragged.lastIndexOf('/') + 1)
-  updateRunConfigurations(dragged, folderId === 'root' ? name : `${folderId}/${name}`)
+  if (dragged.length === 0) return hasFiles(data) ? 'copy' : null
+  if (dragged.some((id) => isInside(folderId, id))) return null
+  return dragged.some((id) => (store().findNode(id)?.parentId ?? 'root') !== folderId) ? 'move' : null
+}
+
+export async function dropInto(folderId: string, data: DataTransfer) {
+  const { dragged } = useExplorerUi.getState()
+  const effect = dropEffect(folderId, data)
+  const dropped = effect === 'copy' ? readDrop(data) : []
+  useExplorerUi.setState({ dragged: [], dropFolder: null })
+  if (effect === 'move') return move(dragged, folderId)
+  if (dropped.length === 0 || !hasFolder()) return
+  const added = await store().importEntries(folderId, dropped)
+  if (added.length > 0) select(added)
 }
 
 /** Does what was typed; returns what is wrong with it, or null. */
@@ -78,7 +156,12 @@ export async function finishEditing({ kind, id }: Editing, name: string): Promis
   if (kind === 'newFolder') return store().createFolder(id, name)
   if (kind === 'newFile') return store().createFile(id, name)
   const error = await store().renameEntry(id, name)
-  if (!error) updateRunConfigurations(id, id.slice(0, id.lastIndexOf('/') + 1) + name.trim())
+  if (!error) {
+    const to = id.slice(0, id.lastIndexOf('/') + 1) + name.trim()
+    updateRunConfigurations(id, to)
+    select([to])
+    focusRow(to)
+  }
   return error
 }
 

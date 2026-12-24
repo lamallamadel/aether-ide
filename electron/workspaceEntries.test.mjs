@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { changeEntry, resolveEntry } from './workspaceEntries.mjs'
+import { changeEntry, importEntry, resolveEntry } from './workspaceEntries.mjs'
 
 let dir, root
 const at = (p) => path.join(root, p)
@@ -74,4 +74,29 @@ it('never touches the open folder itself or anything outside', async () => {
   expect(await change({ op: 'rename', path: 'src/a.txt', to: '../a.txt' })).toMatchObject({ ok: false })
   expect(existsSync(at('src/a.txt'))).toBe(true)
   expect(resolveEntry(root, 'src/a..b')).toBe(at('src/a..b'))
+})
+
+it('copies a file or a folder from elsewhere, and shows it as the explorer would', async () => {
+  const from = path.join(dir, 'from é')
+  mkdirSync(path.join(from, 'sub/node_modules'), { recursive: true })
+  writeFileSync(path.join(from, 'sub/x.aether'), 'x')
+  symlinkSync('x.aether', path.join(from, 'sub/link'))
+  const folder = await importEntry({ root, folder: 'src', source: from })
+  expect(folder).toMatchObject({ ok: true, node: { id: 'src/from é', parentId: 'src', type: 'folder', children: [{ id: 'src/from é/sub', parentId: 'src/from é' }] } })
+  expect(folder.node.children[0].children).toMatchObject([{ id: 'src/from é/sub/x.aether', parentId: 'src/from é/sub', content: 'x', language: 'aether' }])
+  expect(existsSync(at('src/from é/sub/node_modules'))).toBe(true)
+  expect(readFileSync(at('src/from é/sub/link'), 'utf8')).toBe('x')
+  expect(await importEntry({ root, folder: '', source: path.join(dir, 'outside.txt') })).toMatchObject({ ok: true, node: { id: 'outside.txt', parentId: 'root', content: 'keep' } })
+  expect(readFileSync(path.join(dir, 'outside.txt'), 'utf8')).toBe('keep')
+})
+
+it('replaces nothing when it copies, and leaves nothing behind when it fails', async () => {
+  const before = readdirSync(dir, { recursive: true }).sort()
+  writeFileSync(path.join(dir, 'a.txt'), 'other')
+  expect(await importEntry({ root, folder: 'src', source: path.join(dir, 'a.txt') })).toMatchObject({ ok: false, reason: 'exists' })
+  expect(readFileSync(at('src/a.txt'), 'utf8')).toBe('a')
+  expect(await importEntry({ root, folder: 'src', source: dir })).toMatchObject({ ok: false, error: expect.stringContaining('itself') })
+  expect(await importEntry({ root, folder: 'src', source: path.join(dir, 'none') })).toMatchObject({ ok: false })
+  expect(await importEntry({ root, folder: '../', source: path.join(dir, 'outside.txt') })).toMatchObject({ ok: false })
+  expect(readdirSync(dir, { recursive: true }).sort()).toEqual([...before, 'a.txt'].sort())
 })

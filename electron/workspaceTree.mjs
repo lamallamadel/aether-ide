@@ -42,14 +42,47 @@ export function decodeText(bytes) {
   }
 }
 
+const parentOf = (id) => (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : 'root')
+
+/** One file or folder of the open folder, as `readWorkspaceTree` would show it at `id`. */
+export async function readWorkspaceEntry(full, id, limits = LIMITS) {
+  const name = path.basename(full)
+  if ((await fs.stat(full)).isDirectory()) {
+    const { files, truncated } = await readWorkspaceTree(full, name, limits, id)
+    return { node: { ...files[0], isOpen: false, parentId: parentOf(id) }, truncated }
+  }
+  const node = { id, name, type: 'file', language: languageOf(name), parentId: parentOf(id), content: '' }
+  await loadText(node, full, limits, { total: 0 })
+  return { node, truncated: false }
+}
+
+/** Fills `file.content`, or says why it stays empty. */
+async function loadText(file, full, limits, used) {
+  try {
+    const { size } = await fs.stat(full)
+    if (size > limits.fileBytes) {
+      file.unavailable = `This file is too large to edit here (${(size / 1024 / 1024).toFixed(1)} MB).`
+    } else if (used.total + size > limits.totalBytes) {
+      file.unavailable = 'Not loaded: the open folder holds too much text. Open a smaller folder.'
+      used.truncated = true
+    } else {
+      used.total += size
+      Object.assign(file, decodeText(await fs.readFile(full)))
+      if (file.unavailable) used.total -= size
+    }
+  } catch {
+    file.unavailable = 'This file cannot be read.'
+  }
+}
+
 /** @returns {Promise<{ files: object[], truncated: boolean }>} */
-export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS) {
-  const root = { id: 'root', name: rootName, type: 'folder', isOpen: true, children: [] }
+export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, rootId = 'root') {
+  const root = { id: rootId, name: rootName, type: 'folder', isOpen: true, children: [] }
   const found = []
   let truncated = false
 
   // Level by level, so that a limit cuts the deepest files and not whole top folders.
-  let level = [{ node: root, dir: rootAbs, prefix: '' }]
+  let level = [{ node: root, dir: rootAbs, prefix: rootId === 'root' ? '' : `${rootId}/` }]
   for (let depth = 0; level.length > 0; depth++) {
     if (depth > limits.depth) {
       truncated = true
@@ -88,28 +121,14 @@ export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS) {
     level = found.length >= limits.files && truncated ? [] : next
   }
 
-  let total = 0
+  const used = { total: 0, truncated: false }
   let index = 0
   const readNext = async () => {
     while (index < found.length) {
       const { file, full } = found[index++]
-      try {
-        const { size } = await fs.stat(full)
-        if (size > limits.fileBytes) {
-          file.unavailable = `This file is too large to edit here (${(size / 1024 / 1024).toFixed(1)} MB).`
-        } else if (total + size > limits.totalBytes) {
-          file.unavailable = 'Not loaded: the open folder holds too much text. Open a smaller folder.'
-          truncated = true
-        } else {
-          total += size
-          Object.assign(file, decodeText(await fs.readFile(full)))
-          if (file.unavailable) total -= size
-        }
-      } catch {
-        file.unavailable = 'This file cannot be read.'
-      }
+      await loadText(file, full, limits, used)
     }
   }
   await Promise.all(Array.from({ length: PARALLEL_READS }, readNext))
-  return { files: [root], truncated }
+  return { files: [root], truncated: truncated || used.truncated }
 }

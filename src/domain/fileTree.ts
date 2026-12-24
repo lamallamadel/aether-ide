@@ -48,3 +48,9 @@ export function moveNode(node: FileNode, from: string, to: string, languageOf: (
 export function countFiles(node: FileNode): number {
   return node.type === 'file' ? 1 : (node.children ?? []).reduce((sum, c) => sum + countFiles(c), 0)
 }
+
+/** `ids` without the open folder, nor what lies in another of them. */
+export const outermost = (ids: string[]) =>
+  ids.filter((id) => id !== 'root' && !ids.some((other) => other !== id && isInside(id, other)))
+
+export const filesOf = (node: FileNode): FileNode[] => (node.type === 'file' ? [node] : (node.children ?? []).flatMap(filesOf))

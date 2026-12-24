@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest'
-import { changeEntry } from './workspaceEntries'
+import { changeEntry, importIntoBrowserFolder } from './workspaceEntries'
 
 /** A folder of the File System Access API, in memory. */
 class Dir {
@@ -18,6 +18,12 @@ class Dir {
   }
   async getDirectoryHandle(name: string, o?: { create?: boolean }) { return this.get(name, 'directory', !!o?.create, () => new Dir(name)) as Dir }
   async getFileHandle(name: string, o?: { create?: boolean }) { return this.get(name, 'file', !!o?.create, () => new File_(name)) as File_ }
+  async isSameEntry(other: unknown) { return other === this }
+  async resolve(other: unknown): Promise<string[] | null> {
+    if (other === this) return []
+    for (const e of this.entries.values()) if (e instanceof Dir && (await e.resolve(other))) return [e.name]
+    return null
+  }
   async removeEntry(name: string) { this.entries.delete(name) }
 }
 class File_ {
@@ -27,6 +33,7 @@ class File_ {
   readonly name: string
   constructor(name: string) { this.name = name }
   async getFile() { if (this.broken) throw new Error('unreadable'); return this.data }
+  async isSameEntry(other: unknown) { return other === this }
   async createWritable() { return { write: async (d: string) => { this.data = d }, close: async () => undefined } }
 }
 
@@ -74,4 +81,18 @@ it('never replaces an entry, and says when one is missing', async () => {
   expect(await changeEntry(at(), { op: 'createFolder', path: 'src/new' })).toEqual({ ok: true })
   expect(await changeEntry(at(), { op: 'delete', path: 'src/a.txt' })).toEqual({ ok: true })
   expect([...(await root.getDirectoryHandle('src')).entries.keys()].sort()).toEqual(['in', 'new'])
+})
+
+it('copies what another program drops, without replacing anything', async () => {
+  const drop = (folder: string, source: unknown) => importIntoBrowserFolder(at().handle, folder, source as FileSystemDirectoryHandle)
+  const from = new Dir('from')
+  ;(await from.getFileHandle('x.txt', { create: true })).data = 'x'
+  const result = await drop('src', from)
+  expect(result).toMatchObject({ ok: true, node: { id: 'src/from', parentId: 'src', children: [{ id: 'src/from/x.txt', parentId: 'src/from' }] } })
+  expect(result.ok && Object.keys(result.fileHandles!)).toEqual(['src/from/x.txt'])
+  expect(await drop('src', from)).toMatchObject({ ok: false, error: expect.stringContaining('exists') })
+  expect(await drop('src/in', await root.getDirectoryHandle('src'))).toMatchObject({ ok: false, error: expect.stringContaining('itself') })
+  ;(await from.getFileHandle('x.txt')).broken = true
+  expect(await drop('', from).catch(() => 'failed')).toBe('failed')
+  expect([...root.entries.keys()].sort()).toEqual(['other', 'src'])
 })

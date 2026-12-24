@@ -1,5 +1,7 @@
 /** Creates, renames, moves and deletes files and folders of the open workspace. */
 import type { EntryChange } from '../../types/aether-desktop'
+import type { ImportResult } from './droppedEntries'
+import { readEntry } from './fileSystemAccess'
 
 export type EntryPlace =
   | { rootPath: string; distro?: string }
@@ -104,4 +106,28 @@ async function copyInto(
   for await (const entry of source.values()) {
     await copyInto(target, entry as FileSystemDirectoryHandle | FileSystemFileHandle, entry.name, `${path}/${entry.name}`, fileHandles)
   }
+}
+
+/** Copies what was dropped from another program; `folder` is '' for the open folder. */
+export async function importIntoBrowserFolder(
+  root: FileSystemDirectoryHandle,
+  folder: string,
+  source: FileSystemFileHandle | FileSystemDirectoryHandle
+): Promise<ImportResult> {
+  const { name } = source
+  const parent = await folderAt(root, folder)
+  if (!parent) return { ok: false, error: `"${folder}" is no longer on the disk.` }
+  if (await childOf(parent, name)) return { ok: false, error: `"${name}" already exists.` }
+  if (source.kind === 'directory' && ((await source.isSameEntry(parent)) || (await source.resolve(parent)))) {
+    return { ok: false, error: 'A folder cannot be copied into itself.' }
+  }
+  try {
+    await copyInto(parent, source, name, name, {})
+  } catch (err) {
+    await parent.removeEntry(name, { recursive: true }).catch(() => undefined)
+    throw err
+  }
+  const copy = await childOf(parent, name)
+  if (!copy) return { ok: false, error: `"${name}" could not be copied.` }
+  return { ok: true, ...(await readEntry(copy, folder ? `${folder}/${name}` : name)) }
 }

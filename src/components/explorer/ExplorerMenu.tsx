@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useEditorStore } from '../../state/editorStore'
-import { removeEntry, startNew, startRename, useExplorerUi } from './explorerUi'
+import { cut, folderOf, paste, removeEntries, startNew, startRename, targetsOf, useExplorerUi } from './explorerUi'
 
 /** The menu of a right click in the explorer. */
 export function ExplorerMenu() {
@@ -34,16 +34,20 @@ export function ExplorerMenu() {
   if (!menu) return null
   const node = useEditorStore.getState().findNode(menu.id)
   if (!node) return null
-  const folderId = node.type === 'folder' ? node.id : (node.parentId ?? 'root')
+  const folderId = folderOf(node.id)
+  const targets = targetsOf(node.id)
+  const { cut: waiting } = useExplorerUi.getState()
   const items = [
     { label: 'New File…', keys: '', run: () => startNew('newFile', folderId) },
     { label: 'New Folder…', keys: '', run: () => startNew('newFolder', folderId) },
     ...(node.id === 'root'
       ? []
       : [
-          { label: 'Rename…', keys: 'F2', run: () => startRename(node.id) },
-          { label: 'Delete', keys: 'Del', run: () => void removeEntry(node.id) },
+          ...(targets.length > 1 ? [] : [{ label: 'Rename…', keys: 'F2', run: () => startRename(node.id) }]),
+          { label: targets.length > 1 ? `Cut ${targets.length} items` : 'Cut', keys: 'Ctrl+X', run: () => cut(node.id) },
+          { label: targets.length > 1 ? `Delete ${targets.length} items` : 'Delete', keys: 'Del', run: () => void removeEntries(targets) },
         ]),
+    ...(waiting.length === 0 ? [] : [{ label: 'Paste', keys: 'Ctrl+V', run: () => void paste(node.id) }]),
   ]
 
   return (

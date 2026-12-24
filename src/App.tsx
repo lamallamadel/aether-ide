@@ -190,8 +190,20 @@ export default function App() {
       flushPendingEdits()
       if (Object.keys(useEditorStore.getState().unsavedFiles).length > 0) e.preventDefault()
     }
+    // A file dropped where nothing takes it would be opened in place of the application.
+    const refuseDrop = (e: DragEvent) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'none'
+    }
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('dragover', refuseDrop)
+    window.addEventListener('drop', refuseDrop)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('dragover', refuseDrop)
+      window.removeEventListener('drop', refuseDrop)
+    }
   }, [])
 
   useEffect(() => {

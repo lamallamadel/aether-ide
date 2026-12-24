@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { readWorkspaceEntry } from './workspaceTree.mjs'
 
 const run = promisify(execFile)
 
@@ -81,5 +82,32 @@ export async function changeEntry(request, { trash, wslCommand = 'wsl.exe' }) {
     throw new Error('Unknown operation')
   } catch (err) {
     return failure('failed', err.message)
+  }
+}
+
+/**
+ * Copies a file or a folder of this computer into the folder `folder` ('' for the open folder).
+ * @param {{ root: string, folder: string, source: string }} request
+ */
+export async function importEntry({ root, folder, source }) {
+  let staged = null
+  try {
+    const id = folder ? `${folder}/${path.basename(source)}` : path.basename(source)
+    const target = resolveEntry(root, id)
+    if (await statOrNull(target)) return exists(target)
+    const real = await fs.realpath(source)
+    if (`${await fs.realpath(path.dirname(target))}${path.sep}`.startsWith(real + path.sep)) {
+      return failure('failed', 'A folder cannot be copied into itself.')
+    }
+    // Under another name until all is there: a copy that fails leaves nothing behind.
+    staged = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${Date.now()}.copy`)
+    await fs.cp(real, staged, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true })
+    if (await statOrNull(target)) return exists(target)
+    await fs.rename(staged, target)
+    return { ok: true, ...(await readWorkspaceEntry(target, id)) }
+  } catch (err) {
+    return failure('failed', err.message)
+  } finally {
+    if (staged) await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined)
   }
 }

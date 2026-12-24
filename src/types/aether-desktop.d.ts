@@ -65,6 +65,12 @@ export interface AetherDesktopBridge {
     permanent?: boolean
     distro?: string
   }) => Promise<EntryChange>
+  /** Copies a file or a folder of this computer into a folder of the workspace. */
+  importEntry?: (request: { root: string; distro?: string; folder: string; source: string }) => Promise<
+    { ok: true; node: FileNode; truncated: boolean } | { ok: false; error: string }
+  >
+  /** Where a dropped file is on this computer; empty if it is not a real file. */
+  pathForFile?: (file: File) => string
   runNpmScript: (rootPath: string, script: string) => Promise<{ ok?: boolean; message?: string }>
   onTerminalStream: (handler: (data: { text: string; stream?: string; code?: number }) => void) => () => void
   pty?: PtyBridge
@@ -79,6 +85,10 @@ export interface AetherIpcBridge {
 }
 
 declare global {
+  interface DataTransferItem {
+    /** Chromium only. */
+    getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>
+  }
   interface Window {
     aetherDesktop?: AetherDesktopBridge
     __aetherIpc?: AetherIpcBridge

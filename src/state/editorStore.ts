@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
-import { countFiles, insertNode, isInside, moveNode, movedId, nameProblem } from '../domain/fileTree'
+import { countFiles, filesOf, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
+import { importUpdates, type Move } from '../domain/imports'
+import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
 import { clearEditorSessions, dropEditorSessions, flushPendingEdits, moveEditorSessions } from './editorSessions'
 import { changeEntry, type EntryPlace } from '../services/fileSystem/workspaceEntries'
 import { INITIAL_FILES } from '../domain/fileNode'
@@ -228,9 +230,12 @@ export interface EditorState {
   /** The new file is opened. */
   createFile: (parentId: string, name: string) => Promise<string | null>
   renameEntry: (id: string, name: string) => Promise<string | null>
-  moveEntry: (id: string, folderId: string) => Promise<string | null>
+  /** Moves what it can, says what it could not, and returns what moved. */
+  moveEntries: (ids: string[], folderId: string) => Promise<Move[]>
+  /** Copies what another program dropped; returns the new entries. */
+  importEntries: (folderId: string, dropped: ReturnType<typeof readDrop>) => Promise<string[]>
   /** Asks first. */
-  deleteEntry: (id: string) => Promise<string | null>
+  deleteEntries: (ids: string[]) => Promise<string | null>
   /** Exécute une commande sur l'éditeur actif. Retourne false si aucune vue ou commande non dispo. */
   executeEditorCommand: (cmd: EditorCommand) => boolean
   /** Enregistré par CodeEditor au mount, null au unmount. */
@@ -579,6 +584,27 @@ async function relocate(get: Get, set: Set, id: string, to: string): Promise<str
     }
   })
   return null
+}
+
+/**
+ * Corrects the imports that `moves` broke. A file without unsaved changes is saved;
+ * in the others, the new text waits with the rest. Returns what to tell the user.
+ */
+async function updateImports(get: Get, moves: Move[]): Promise<string | null> {
+  if (moves.length === 0) return null
+  const files = get().files.flatMap(filesOf)
+  const updates = importUpdates(files.map(({ id, content, unavailable }) => ({ id, content: unavailable ? '' : (content ?? '') })), moves)
+  if (updates.length === 0) return null
+  const epoch = get().workspaceEpoch
+  const toSave = updates.filter(({ id }) => get().unsavedFiles[id] === undefined)
+  for (const { id, content } of updates) get().setFileContent(id, content)
+  for (const { id } of toSave) {
+    if (get().workspaceEpoch !== epoch) return null
+    await get().saveFileToDisk(id)
+  }
+  const unsaved = updates.filter(({ id }) => get().unsavedFiles[id] !== undefined).map(({ id }) => id)
+  const count = `Imports updated in ${updates.length} file${updates.length === 1 ? '' : 's'}.`
+  return unsaved.length > 0 ? `${count} Not saved yet: ${unsaved.join(', ')}` : count
 }
 
 const TOO_MANY_FILES = 'This folder is too large: some files are missing here and in the search.'
@@ -1254,58 +1280,124 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!placeOf(get()) || id === 'root') return NO_FOLDER
     const checked = checkedName(get(), text)
     if ('error' in checked) return checked.error
-    return relocate(get, set, id, id.slice(0, id.lastIndexOf('/') + 1) + checked.name)
+    const to = id.slice(0, id.lastIndexOf('/') + 1) + checked.name
+    const error = await relocate(get, set, id, to)
+    if (error || to === id) return error
+    const note = await updateImports(get, [{ from: id, to }])
+    if (note) get().announce(note, 6000)
+    return null
   },
 
-  moveEntry: async (id, folderId) => {
-    if (!placeOf(get()) || id === 'root') return NO_FOLDER
-    if (isInside(folderId, id)) return 'A folder cannot be moved into itself.'
-    return relocate(get, set, id, pathIn(folderId, id.slice(id.lastIndexOf('/') + 1)))
+  moveEntries: async (ids, folderId) => {
+    if (!placeOf(get())) {
+      get().announce(NO_FOLDER)
+      return []
+    }
+    const epoch = get().workspaceEpoch
+    const moved: Move[] = []
+    const notes: string[] = []
+    for (const from of outermost(ids)) {
+      const to = pathIn(folderId, from.slice(from.lastIndexOf('/') + 1))
+      if (to === from || !findNode(get().files, from)) continue
+      const error = isInside(folderId, from) ? 'A folder cannot be moved into itself.' : await relocate(get, set, from, to)
+      if (get().workspaceEpoch !== epoch) return []
+      if (error) notes.push(error)
+      else moved.push({ from, to })
+    }
+    const note = await updateImports(get, moved)
+    if (note) notes.push(note)
+    if (notes.length > 0) get().announce(notes.join(' '), 6000)
+    return moved
   },
 
-  deleteEntry: async (id) => {
+  importEntries: async (folderId, dropped) => {
+    const { workspaceEpoch } = get()
+    const place = placeOf(get())
+    if (!place) {
+      get().announce(NO_FOLDER)
+      return []
+    }
+    const added: string[] = []
+    const notes: string[] = []
+    get().announce(`Copying ${dropped.length === 1 ? `"${dropped[0].name}"` : `${dropped.length} items`}…`, 60_000)
+    for (const entry of dropped) {
+      const result = await importEntry(place, folderId === 'root' ? '' : folderId, entry)
+      if (get().workspaceEpoch !== workspaceEpoch) return []
+      if (!result.ok) {
+        notes.push(result.error)
+        continue
+      }
+      const { node } = result
+      added.push(node.id)
+      if (result.truncated) notes.push(`"${node.name}" holds too much to show everything.`)
+      set((state) => {
+        const files = insertNode(state.files, folderId, node)
+        return {
+          files,
+          fileHandles: { ...state.fileHandles, ...result.fileHandles },
+          workspaceHasWindToml: treeHasWindToml(files),
+        }
+      })
+    }
+    if (added.length > 0) notes.push(`${added.length} item${added.length === 1 ? '' : 's'} copied.`)
+    get().announce(notes.join(' '), 6000)
+    return added
+  },
+
+  deleteEntries: async (chosen) => {
     flushPendingEdits()
     const before = get()
     const place = placeOf(before)
-    const node = findNode(before.files, id)
-    if (!place || !node || id === 'root') return NO_FOLDER
+    const nodes = outermost(chosen).flatMap((id) => findNode(before.files, id) ?? [])
+    if (!place || nodes.length === 0) return NO_FOLDER
 
-    const unsaved = Object.keys(before.unsavedFiles).filter((f) => isInside(f, id))
-    const count = countFiles(node)
+    const list = (ids: string[]) => ids.slice(0, 10).join('\n') + (ids.length > 10 ? `\n… and ${ids.length - 10} more` : '')
+    const isGone = (fileId: string) => nodes.some(({ id }) => isInside(fileId, id))
+    const unsaved = Object.keys(before.unsavedFiles).filter(isGone)
+    const count = nodes.reduce((sum, node) => sum + countFiles(node), 0)
+    const what = nodes.length === 1 ? `"${nodes[0].id}"` : `these ${nodes.length} items`
     const details = [
-      node.type === 'folder' &&
-        `It holds ${count} file${count === 1 ? '' : 's'} shown here, and maybe others that the explorer hides, such as node_modules or dist.`,
-      unsaved.length > 0 && `Unsaved changes will be lost:\n${unsaved.slice(0, 10).join('\n')}`,
+      nodes.length > 1 && list(nodes.map((n) => n.id)),
+      nodes.some((n) => n.type === 'folder') &&
+        `${nodes.length === 1 ? 'It holds' : 'They hold'} ${count} file${count === 1 ? '' : 's'} shown here, and maybe others that the explorer hides, such as node_modules or dist.`,
+      unsaved.length > 0 && `Unsaved changes will be lost:\n${list(unsaved)}`,
     ].filter(Boolean)
     const ask = (question: string) => window.confirm([question, ...details].join('\n\n'))
     // Neither a browser nor WSL has a trash.
     let permanent = 'handle' in place || place.distro !== undefined
-    if (!ask(permanent ? `Delete "${id}" permanently? This cannot be undone.` : `Move "${id}" to the trash?`)) return null
+    if (!ask(permanent ? `Delete ${what} permanently? This cannot be undone.` : `Move ${what} to the trash?`)) return null
 
-    let result = await changeEntry(place, { op: 'delete', path: id, permanent })
-    if (!result.ok && result.reason === 'noTrash') {
+    const errors: string[] = []
+    for (const { id } of nodes) {
+      let result = await changeEntry(place, { op: 'delete', path: id, permanent })
       if (get().workspaceEpoch !== before.workspaceEpoch) return null
-      if (!ask(`"${id}" cannot be moved to the trash. Delete it permanently? This cannot be undone.`)) return null
-      permanent = true
-      result = await changeEntry(place, { op: 'delete', path: id, permanent })
-    }
-    if (get().workspaceEpoch !== before.workspaceEpoch) return null
-    if (!result.ok && result.reason !== 'missing') return result.error
-
-    const gone = get().openFiles.filter((f) => isInside(f, id))
-    set((state) => {
-      const files = removeFileNodeById(state.files, id)
-      const records = rekeyAll(state, (fileId) => (isInside(fileId, id) ? null : fileId))
-      const active = state.activeFileId
-      return {
-        ...records,
-        files,
-        activeFileId: active && isInside(active, id) ? (records.openFiles.at(-1) ?? null) : active,
-        workspaceHasWindToml: treeHasWindToml(files),
+      if (!result.ok && result.reason === 'noTrash') {
+        // Asked once: the answer holds for what is left.
+        const rest = nodes.length === 1 ? what : 'What is left of them'
+        if (!ask(`${rest} cannot be moved to the trash. Delete permanently? This cannot be undone.`)) break
+        permanent = true
+        result = await changeEntry(place, { op: 'delete', path: id, permanent })
+        if (get().workspaceEpoch !== before.workspaceEpoch) return null
       }
-    })
-    gone.forEach(dropEditorSessions)
-    return null
+      if (!result.ok && result.reason !== 'missing') {
+        errors.push(result.error)
+        continue
+      }
+      const gone = get().openFiles.filter((f) => isInside(f, id))
+      set((state) => {
+        const files = removeFileNodeById(state.files, id)
+        const records = rekeyAll(state, (fileId) => (isInside(fileId, id) ? null : fileId))
+        const active = state.activeFileId
+        return {
+          ...records,
+          files,
+          activeFileId: active && isInside(active, id) ? (records.openFiles.at(-1) ?? null) : active,
+          workspaceHasWindToml: treeHasWindToml(files),
+        }
+      })
+      gone.forEach(dropEditorSessions)
+    }
+    return errors.length > 0 ? errors.join(' ') : null
   },
 
   editorCommandRunnerPrimary: null as ((cmd: EditorCommand) => boolean) | null,
