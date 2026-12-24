@@ -6,6 +6,8 @@ export type LspDiagnostic = {
   message: string
   severity: 'error' | 'warning'
   line: number
+  /** The exact place, counted from 0, when the analyser knows it. Otherwise the whole line is marked. */
+  range?: { start: { line: number; character: number }; end: { line: number; character: number } }
 }
 
 export type LspParseResult = {

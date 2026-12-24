@@ -62,6 +62,23 @@ export const isSpecialTab = (id: string) =>
   id.startsWith(SPECIAL_TAB_EXT_DETAIL_PREFIX) ||
   id.startsWith(SPECIAL_TAB_RUN_CONFIG_PREFIX)
 
+export type LanguageServerState = {
+  status: 'off' | 'starting' | 'running' | 'failed'
+  /** Why it failed, or why it is being started again. */
+  detail?: string
+}
+
+/** Kept on this machine and never read from a project, which could name any program. */
+const AETHER_SERVER_PATH_STORAGE_KEY = 'aether-ide.aether-server-path'
+
+const storedServerPath = (): string => {
+  try {
+    return window.localStorage.getItem(AETHER_SERVER_PATH_STORAGE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 export interface EditorState {
   files: FileNode[]
   fileHandles: Record<string, FileSystemFileHandle>
@@ -107,6 +124,9 @@ export interface EditorState {
   ideThemeColor: string
   lspMode: AetherLspMode
   externalLspEndpoint: string
+  /** Path of `aether-lsp`; empty to search for it. */
+  aetherServerPath: string
+  languageServer: LanguageServerState
   runtimeEnvironment: RuntimeEnvironment
   workspaceEnvironment: WorkspaceEnvironment | null
   workspaceEnvironmentStatus: WorkspaceEnvironmentStatus
@@ -141,6 +161,7 @@ export interface EditorState {
   setActiveFile: (fileId: string) => void
   setFileContent: (fileId: string, content: string) => void
   setSyntaxForFile: (fileId: string, tree: SerializedTree, symbols: ExtractedSymbol[]) => void
+  setSymbolsForFile: (fileId: string, symbols: ExtractedSymbol[]) => void
   setDiagnosticsForFile: (fileId: string, diagnostics: LspDiagnostic[]) => void
   toggleSidebar: () => void
   toggleAiPanel: () => void
@@ -175,6 +196,8 @@ export interface EditorState {
   setEditorFontFamily: (font: string) => void
   setIdeThemeColor: (color: string) => void
   setLspMode: (mode: AetherLspMode) => void
+  setAetherServerPath: (path: string) => void
+  setLanguageServer: (state: LanguageServerState) => void
   setExternalLspEndpoint: (endpoint: string) => void
   setRuntimeEnvironment: (env: RuntimeEnvironment) => void
   setWorkspaceEnvironment: (env: WorkspaceEnvironment | null, status?: WorkspaceEnvironmentStatus) => void
@@ -456,6 +479,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   ideThemeColor: 'purple',
   lspMode: 'embedded',
   externalLspEndpoint: '',
+  aetherServerPath: storedServerPath(),
+  languageServer: { status: 'off' },
   runtimeEnvironment: { mode: 'development', aiMode: 'cloud', lspMode: 'embedded', externalLspEndpoint: '' },
   workspaceEnvironment: null,
   workspaceEnvironmentStatus: 'not_loaded',
@@ -529,6 +554,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       unsavedFiles: trackUnsaved(state, fileId, content),
     })),
   setSyntaxForFile: (fileId, tree, symbols) => set((state) => ({ syntaxTrees: { ...state.syntaxTrees, [fileId]: tree }, symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
+  setSymbolsForFile: (fileId, symbols) => set((state) => ({ symbolsByFile: { ...state.symbolsByFile, [fileId]: symbols } })),
   setDiagnosticsForFile: (fileId, diagnostics) => set((state) => ({ diagnosticsByFile: { ...state.diagnosticsByFile, [fileId]: diagnostics } })),
   toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
   toggleAiPanel: () => set((state) => ({ aiPanelVisible: !state.aiPanelVisible })),
@@ -615,6 +641,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setEditorTheme: (theme) => set({ editorTheme: theme }),
   setEditorFontFamily: (font) => set({ editorFontFamily: font }),
   setIdeThemeColor: (color) => set({ ideThemeColor: color }),
+  setAetherServerPath: (path) => {
+    try {
+      window.localStorage.setItem(AETHER_SERVER_PATH_STORAGE_KEY, path)
+    } catch {
+      // Without storage, the setting lasts until the window closes.
+    }
+    set({ aetherServerPath: path })
+  },
+  setLanguageServer: (languageServer) => set({ languageServer }),
   setLspMode: (mode) =>
     set((state) => {
       const workspaceEnvironment = state.workspaceEnvironment

@@ -55,6 +55,24 @@ describe('StatusBar', () => {
     expect(screen.getByText('AI Offline')).toBeInTheDocument()
   })
 
+  it('counts the real problems of the open files and shows the language server', () => {
+    useEditorStore.setState({
+      activeFileId: 'a.aether',
+      openFiles: ['a.aether', 'b.aether'],
+      diagnosticsByFile: {
+        'a.aether': [{ message: 'x', severity: 'error', line: 1 }],
+        'b.aether': [{ message: 'y', severity: 'warning', line: 1 }],
+        'closed.aether': [{ message: 'z', severity: 'error', line: 1 }],
+      },
+      languageServer: { status: 'failed', detail: 'aether-lsp not found' },
+    })
+    render(<StatusBar />)
+    expect(screen.getByText('1 error, 1 warning')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'aether-lsp: failed' })).toHaveAttribute('title', expect.stringContaining('not found'))
+    expect(screen.getByText('Aether')).toBeInTheDocument()
+    useEditorStore.setState({ openFiles: [], diagnosticsByFile: {}, languageServer: { status: 'off' } })
+  })
+
   it('affiche loading', () => {
     useEditorStore.setState({ aiHealth: 'loading' })
     render(<StatusBar />)

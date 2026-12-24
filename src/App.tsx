@@ -23,6 +23,7 @@ import { vectorStore } from './services/db/VectorStore'
 import { THEME_COLORS } from './lib/theme'
 import { registerBuiltinExtensions } from './extensions/builtin/registerBuiltinExtensions'
 import { aetherLspClient } from './lsp/client/aetherLspClient'
+import { aetherLanguageServer } from './lsp/client/aetherLanguageServer'
 import { ExternalHttpLspTransport } from './lsp/client/externalTransport'
 import { yamlLspClient } from './lsp/client/yamlLspClient'
 import { extensionHost } from './extensions/host'
@@ -95,6 +96,8 @@ export default function App() {
     aetherLspClient.initialize().catch((e) => console.warn('Aether LSP init failed', e))
     yamlLspClient.initialize().catch((e) => console.warn('YAML LSP init failed', e))
   }, [lspMode, externalLspEndpoint])
+
+  useEffect(() => aetherLanguageServer.follow(), [])
 
   useEffect(() => {
     if (!activeFileId) return

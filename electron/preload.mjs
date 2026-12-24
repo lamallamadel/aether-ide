@@ -12,10 +12,10 @@ const runtimeVersions =
       }
     : { electron: 'unknown', chrome: 'unknown' }
 
-// Raw IPC bridge for LSP stdio relay (needed by WslStdioTransport)
+// Raw IPC bridge for the language server (see src/lsp/client/lspConnection.ts)
 const ALLOWED_IPC_CHANNELS = new Set([
   'aether:lsp-spawn', 'aether:lsp-send', 'aether:lsp-kill',
-  'aether:lsp-message', 'aether:lsp-stderr', 'aether:lsp-exit',
+  'aether:lsp-message', 'aether:lsp-exit',
 ])
 contextBridge.exposeInMainWorld('__aetherIpc', {
   invoke: (channel, ...args) => {

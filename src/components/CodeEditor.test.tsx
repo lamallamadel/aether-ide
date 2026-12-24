@@ -54,6 +54,7 @@ beforeEach(() => {
     openFiles: ['a.aether', 'b.aether', 'dos.aether'],
     activeFileId: 'a.aether',
     unsavedFiles: {},
+    diagnosticsByFile: {},
   })
 })
 
@@ -135,6 +136,25 @@ describe('CodeEditor', () => {
     expect(text(0)).toBe('aaa!?')
     expect(stored('a.aether')).toBe('aaa!?')
     useEditorStore.setState({ editorSplit: 'none' })
+  })
+
+  it('marks the exact place of an error, moves it with the text, and only in its own file', () => {
+    const marks = () => [...document.querySelectorAll('.cm-lintRange-error')].map((el) => el.textContent)
+    render(<Pane />)
+    const range = { start: { line: 0, character: 1 }, end: { line: 0, character: 3 } }
+    act(() => useEditorStore.getState().setDiagnosticsForFile('a.aether', [{ message: 'm', severity: 'error', line: 1, range }]))
+    expect(marks()).toEqual(['aa'])
+    act(() => views()[0].dispatch({ changes: { from: 0, insert: 'xyz' } }))
+    expect(marks()).toEqual(['aa'])
+    show('b.aether')
+    expect(marks()).toEqual([])
+    act(() => useEditorStore.getState().setDiagnosticsForFile('a.aether', []))
+    show('a.aether')
+    expect(marks()).toEqual([])
+    // Out of the text: an answer about a longer version.
+    const far = { start: { line: 9, character: 9 }, end: { line: 10, character: 0 } }
+    act(() => useEditorStore.getState().setDiagnosticsForFile('a.aether', [{ message: 'm', severity: 'error', line: 10, range: far }]))
+    expect(text()).toBe('xyzaaa')
   })
 
   it('keeps Windows line ends, and does not mark a file that was only opened', () => {

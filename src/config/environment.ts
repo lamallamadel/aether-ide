@@ -31,7 +31,7 @@ const parseMode = (value: string | undefined): RuntimeEnvironmentName => {
 
 const parseAiMode = (value: string | undefined): AiMode => (value === 'local' ? 'local' : 'cloud')
 const parseLspMode = (value: string | undefined): LspMode =>
-  value === 'external' || value === 'auto' || value === 'embedded' || value === 'wsl' ? value : 'embedded'
+  value === 'external' || value === 'auto' || value === 'embedded' || value === 'wsl' ? value : 'auto'
 
 export const loadRuntimeEnvironment = (): RuntimeEnvironment => ({
   mode: parseMode(import.meta.env.MODE),

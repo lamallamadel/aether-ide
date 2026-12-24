@@ -1,0 +1,256 @@
+/**
+ * Keeps `aether-lsp` informed of the open `.aether` files and shows its answers.
+ * It follows the store, so every change is seen: typing, undo, a tool, a discarded edit.
+ * Without the server, the embedded analyser goes on as before (see `useFileSync`).
+ */
+import { parseFileContent } from '../../services/syntax/syntaxClient'
+import { useEditorStore, type EditorState } from '../../state/editorStore'
+import { LspConnection } from './lspConnection'
+import {
+  fileUri,
+  sameUri,
+  toEditorDiagnostics,
+  toEditorSymbols,
+  type DocumentSymbol,
+  type ProtocolDiagnostic,
+} from './lspConversion'
+
+type Target = { rootPath: string; distro?: string; serverPath?: string }
+type OpenDocument = { uri: string; version: number; text: string }
+
+const RESTART_DELAYS_MS = [500, 2000, 5000]
+/** A server that ran this long was healthy: a later stop starts the count again. */
+const HEALTHY_AFTER_MS = 60_000
+
+const isAether = (fileId: string) => fileId.toLowerCase().endsWith('.aether')
+
+const openAetherFiles = (s: EditorState): string[] =>
+  s.openFiles.filter((id) => isAether(id) && s.findNode(id)?.type === 'file')
+
+/** The server to run for this state, or null to use the embedded analyser. */
+function targetFor(s: EditorState): Target | null {
+  if (s.lspMode !== 'auto' && s.lspMode !== 'wsl') return null
+  if (!s.workspaceRootPath || !LspConnection.available()) return null
+  const remote = s.remoteConnection
+  return {
+    rootPath: s.workspaceRootPath,
+    distro: remote?.type === 'wsl' && remote.linuxRootPath === s.workspaceRootPath ? remote.distro : undefined,
+    serverPath: s.aetherServerPath.trim() || undefined,
+  }
+}
+
+class AetherLanguageServer {
+  private connection: LspConnection | null = null
+  private ready = false
+  private target: Target | null = null
+  private targetKey = 'null'
+  private readonly documents = new Map<string, OpenDocument>()
+  private failures = 0
+  private startedAt = 0
+  private restartTimer: number | null = null
+
+  /** Follows the store until the returned function is called. */
+  follow(): () => void {
+    const unsubscribe = useEditorStore.subscribe((state, before) => {
+      if (
+        state.files !== before.files ||
+        state.openFiles !== before.openFiles ||
+        state.lspMode !== before.lspMode ||
+        state.workspaceRootPath !== before.workspaceRootPath ||
+        state.workspaceEpoch !== before.workspaceEpoch ||
+        state.remoteConnection !== before.remoteConnection ||
+        state.aetherServerPath !== before.aetherServerPath
+      ) {
+        this.update()
+      }
+    })
+    this.update()
+    return () => {
+      unsubscribe()
+      this.stop()
+      this.targetKey = 'null'
+      this.target = null
+    }
+  }
+
+  /** True if the diagnostics and symbols of this file come from the server. */
+  handles(fileId: string): boolean {
+    return isAether(fileId) && this.target !== null && useEditorStore.getState().languageServer.status !== 'failed'
+  }
+
+  restart() {
+    this.stop()
+    this.failures = 0
+    this.targetKey = 'null'
+    this.target = null
+    this.update()
+  }
+
+  private update() {
+    const state = useEditorStore.getState()
+    const target = targetFor(state)
+    const key = JSON.stringify(target && [target, state.workspaceEpoch])
+    if (key !== this.targetKey) {
+      const hadServer = this.target !== null
+      this.stop()
+      this.failures = 0
+      this.targetKey = key
+      this.target = target
+      if (!target && hadServer) this.useEmbeddedAnalyser()
+    }
+    if (!this.target) return
+    if (this.ready) this.sendDocuments()
+    // Nothing runs until an Aether file is open.
+    else if (!this.connection && this.restartTimer === null && this.status() === 'off' && openAetherFiles(state).length > 0) {
+      void this.start(this.target)
+    }
+  }
+
+  private status() {
+    return useEditorStore.getState().languageServer.status
+  }
+
+  private async start(target: Target) {
+    const connection = new LspConnection({
+      onNotification: (method, params) => {
+        if (this.connection === connection && method === 'textDocument/publishDiagnostics') {
+          this.showDiagnostics(params as { uri: string; version?: number; diagnostics: ProtocolDiagnostic[] })
+        }
+      },
+      onExit: (reason) => {
+        if (this.connection === connection) this.failed(reason)
+      },
+    })
+    this.connection = connection
+    this.startedAt = Date.now()
+    useEditorStore.getState().setLanguageServer({ status: 'starting' })
+    try {
+      await connection.start({ distro: target.distro, serverPath: target.serverPath })
+      await connection.request('initialize', {
+        processId: null,
+        rootUri: fileUri(target.rootPath, '').replace(/\/$/, ''),
+        capabilities: {
+          textDocument: {
+            publishDiagnostics: { versionSupport: true },
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+          },
+        },
+      })
+    } catch (err) {
+      if (this.connection !== connection) return
+      connection.dispose()
+      this.failed(err instanceof Error ? err.message : String(err))
+      return
+    }
+    if (this.connection !== connection) return
+    connection.notify('initialized', {})
+    this.ready = true
+    useEditorStore.getState().setLanguageServer({ status: 'running' })
+    this.sendDocuments()
+  }
+
+  private stop() {
+    if (this.restartTimer !== null) window.clearTimeout(this.restartTimer)
+    this.restartTimer = null
+    this.connection?.dispose()
+    this.connection = null
+    this.ready = false
+    this.documents.clear()
+    if (this.status() !== 'off') useEditorStore.getState().setLanguageServer({ status: 'off' })
+  }
+
+  private failed(reason: string) {
+    // Electron adds the name of its channel in front of the message.
+    const detail = reason.replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+    this.connection = null
+    this.ready = false
+    this.documents.clear()
+    if (Date.now() - this.startedAt > HEALTHY_AFTER_MS) this.failures = 0
+    const missing = /not found|ENOENT|EACCES/.test(detail)
+    const delay = missing ? undefined : RESTART_DELAYS_MS[this.failures++]
+    if (delay === undefined) {
+      useEditorStore.getState().setLanguageServer({ status: 'failed', detail })
+      this.useEmbeddedAnalyser()
+      return
+    }
+    console.warn(`aether-lsp stopped, starting it again: ${detail}`)
+    useEditorStore.getState().setLanguageServer({ status: 'starting', detail })
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null
+      if (this.target) void this.start(this.target)
+    }, delay)
+  }
+
+  /** Sends what changed since the last call: opened, modified and closed files. */
+  private sendDocuments() {
+    const { connection, target } = this
+    if (!connection || !target) return
+    const state = useEditorStore.getState()
+    const open = new Set(openAetherFiles(state))
+
+    for (const [fileId, document] of [...this.documents]) {
+      if (open.has(fileId)) continue
+      this.documents.delete(fileId)
+      connection.notify('textDocument/didClose', { textDocument: { uri: document.uri } })
+      state.setDiagnosticsForFile(fileId, [])
+    }
+
+    for (const fileId of open) {
+      const text = state.getFileContent(fileId)
+      const document = this.documents.get(fileId)
+      if (!document) {
+        const uri = fileUri(target.rootPath, fileId)
+        this.documents.set(fileId, { uri, version: 1, text })
+        connection.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'aether', version: 1, text } })
+      } else if (document.text !== text) {
+        document.text = text
+        document.version++
+        connection.notify('textDocument/didChange', {
+          textDocument: { uri: document.uri, version: document.version },
+          contentChanges: [{ text }],
+        })
+      } else {
+        continue
+      }
+      void this.requestSymbols(connection, fileId)
+    }
+  }
+
+  private showDiagnostics({ uri, version, diagnostics }: { uri: string; version?: number; diagnostics: ProtocolDiagnostic[] }) {
+    for (const [fileId, document] of this.documents) {
+      if (!sameUri(document.uri, uri)) continue
+      // An answer about an older text would mark the wrong places.
+      if (version !== undefined && version !== null && version !== document.version) return
+      useEditorStore.getState().setDiagnosticsForFile(fileId, toEditorDiagnostics(diagnostics))
+      return
+    }
+  }
+
+  private async requestSymbols(connection: LspConnection, fileId: string) {
+    const document = this.documents.get(fileId)
+    if (!document) return
+    const { uri, version, text } = document
+    try {
+      const symbols = await connection.request<DocumentSymbol[] | null>('textDocument/documentSymbol', { textDocument: { uri } })
+      if (this.documents.get(fileId) !== document || document.version !== version) return
+      useEditorStore.getState().setSymbolsForFile(fileId, toEditorSymbols(text, symbols ?? []))
+    } catch (err) {
+      if (this.connection === connection) console.warn('aether-lsp: no symbols for', fileId, err)
+    }
+  }
+
+  private useEmbeddedAnalyser() {
+    const state = useEditorStore.getState()
+    for (const fileId of openAetherFiles(state)) {
+      const text = state.getFileContent(fileId)
+      void parseFileContent('aether', text).then(({ symbols, diagnostics }) => {
+        const now = useEditorStore.getState()
+        if (this.handles(fileId) || now.getFileContent(fileId) !== text) return
+        now.setSymbolsForFile(fileId, symbols)
+        now.setDiagnosticsForFile(fileId, diagnostics)
+      })
+    }
+  }
+}
+
+export const aetherLanguageServer = new AetherLanguageServer()

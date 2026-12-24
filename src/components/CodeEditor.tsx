@@ -10,7 +10,7 @@ import {
 import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { keymap } from '@codemirror/view'
-import { Annotation, Compartment, EditorState, Facet } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Facet, type Text } from '@codemirror/state'
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, lineNumbers } from '@codemirror/view'
 import { showMinimap } from '@replit/codemirror-minimap'
 import type { EditorMetrics } from './EditorPositionBar'
@@ -31,7 +31,7 @@ import type { SerializedNode, SerializedTree } from '../services/syntax/syntaxTy
 // --- Syntax Highlighting ---
 import { bracketMatching, foldGutter, foldKeymap, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { linter, type Diagnostic } from '@codemirror/lint'
+import { setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import type { LspDiagnostic } from '../lsp/server/aetherEmbeddedServer'
 
 function aetherInlineCompletions(context: CompletionContext) {
@@ -80,19 +80,16 @@ const collectErrorLines = (node: SerializedNode): number[] => {
 const EMPTY_SYMBOLS: ExtractedSymbol[] = []
 const EMPTY_DIAGNOSTICS: LspDiagnostic[] = []
 
-function lspDiagnosticsToCodeMirror(doc: string, diags: LspDiagnostic[]): Diagnostic[] {
-  const lines = doc.split('\n')
+function lspDiagnosticsToCodeMirror(doc: Text, diags: LspDiagnostic[]): Diagnostic[] {
+  const offset = (line: number, character: number) => {
+    const l = doc.line(Math.max(1, Math.min(line + 1, doc.lines)))
+    return Math.min(l.from + character, l.to)
+  }
   return diags.map((d) => {
-    const lineIdx = Math.max(0, Math.min(d.line - 1, lines.length - 1))
-    const lineText = lines[lineIdx] ?? ''
-    const from = lines.slice(0, lineIdx).reduce((acc, l) => acc + l.length + 1, 0)
-    const to = from + lineText.length
-    return {
-      from,
-      to: Math.max(from + 1, to),
-      severity: d.severity === 'error' ? 'error' : 'warning',
-      message: d.message,
-    }
+    const line = doc.line(Math.max(1, Math.min(d.line, doc.lines)))
+    const from = d.range ? offset(d.range.start.line, d.range.start.character) : line.from
+    const to = d.range ? offset(d.range.end.line, d.range.end.character) : line.to
+    return { from, to: Math.max(from, to), severity: d.severity, message: d.message }
   })
 }
 
@@ -237,7 +234,6 @@ const themeCompartment = new Compartment()
 const minimapCompartment = new Compartment()
 const aiGutterDataCompartment = new Compartment()
 const fileIdFacetCompartment = new Compartment()
-const lintCompartment = new Compartment()
 const listenerCompartment = new Compartment()
 
 /** Marks a change that comes from the store, which must not be sent back to it. */
@@ -270,9 +266,6 @@ const minimapExtension = (enabled: boolean) =>
       ? { create: () => ({ dom: document.createElement('div') }), displayText: 'blocks', showOverlay: 'mouse-over' }
       : null
   )
-
-const lintExtension = (diagnostics: LspDiagnostic[]) =>
-  linter((view) => lspDiagnosticsToCodeMirror(view.state.doc.toString(), diagnostics), { delay: 0 })
 
 /** Without a selection, the whole line is used, as Ctrl+C and Ctrl+X do. */
 function copyToClipboard(view: EditorView, remove: boolean): boolean {
@@ -405,7 +398,6 @@ export function CodeEditor(props: {
     minimapCompartment.reconfigure(minimapExtension(minimap)),
     aiGutterDataCompartment.reconfigure(aiGutterDataFacet.of(gutterData)),
     fileIdFacetCompartment.reconfigure(aetherFileIdFacet.of(fileId)),
-    lintCompartment.reconfigure(lintExtension(lspDiagnostics)),
   ]
 
   const createState = (doc: string) =>
@@ -432,7 +424,6 @@ export function CodeEditor(props: {
         minimapCompartment.of([]),
         aiGutterDataCompartment.of([]),
         fileIdFacetCompartment.of([]),
-        lintCompartment.of([]),
       ],
     })
 
@@ -536,8 +527,10 @@ export function CodeEditor(props: {
   }, [gutterData])
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: lintCompartment.reconfigure(lintExtension(lspDiagnostics)) })
-  }, [lspDiagnostics])
+    const view = viewRef.current
+    // CodeMirror then moves the marks along with the text, until the next answer.
+    view?.dispatch(setDiagnostics(view.state, lspDiagnosticsToCodeMirror(view.state.doc, lspDiagnostics)))
+  }, [lspDiagnostics, fileId])
 
   useEffect(() => {
     const onGotoSymbol = (event: Event) => {

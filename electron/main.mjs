@@ -151,7 +151,7 @@ if (!gotLock) {
     registerPtyHandlers(() => mainWindow)
     registerWslDetectionHandlers()
     registerWslFileSystemHandlers()
-    registerLspSpawnerHandlers(() => mainWindow)
+    registerLspSpawnerHandlers()
     createWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()

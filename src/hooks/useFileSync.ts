@@ -2,6 +2,7 @@ import { useCallback } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useEditorStore } from '../state/editorStore'
 import { parseFileContent, languageIdForFile } from '../services/syntax/syntaxClient'
+import { aetherLanguageServer } from '../lsp/client/aetherLanguageServer'
 import { ingestFile } from '../services/graphrag/graphrag'
 
 /**
@@ -24,15 +25,17 @@ export function useFileSync() {
 
       parseFileContent(lang, content)
         .then((res) => {
-          if (res.tree) {
-            setSyntaxForFile(fileId, res.tree, res.symbols)
+          if (!aetherLanguageServer.handles(fileId)) {
+            if (res.tree) {
+              setSyntaxForFile(fileId, res.tree, res.symbols)
+            }
+            setDiagnosticsForFile(fileId, res.diagnostics)
           }
-          setDiagnosticsForFile(fileId, res.diagnostics)
           ingestFile(fileId, content, res.symbols)
         })
         .catch((err) => {
           console.warn('File sync failed for', fileId, err)
-          setDiagnosticsForFile(fileId, [])
+          if (!aetherLanguageServer.handles(fileId)) setDiagnosticsForFile(fileId, [])
         })
     },
     [setFileContent, setSyntaxForFile, setDiagnosticsForFile]

@@ -19,8 +19,8 @@ Application web inspirée de Sublime/Cursor, implémentée à partir des spécif
 - Module d'extensions hybride (in-process + sandbox worker)
 - Extension builtin `aether.native` activée au démarrage
 - Extension builtin `yaml.native` activée au démarrage et à l'ouverture de fichiers YAML
-- LSP Aether: mode `embedded` (par défaut), `external` et `auto` (fallback automatique)
-- LSP YAML: mode `embedded` (par défaut), `external` et `auto` (fallback automatique)
+- LSP Aether: mode `auto` (par défaut) : dans l'application desktop, le vrai serveur `aether-lsp` donne les erreurs et les symboles, sur la machine ou dans WSL ; sans lui, l'analyse intégrée prend le relais. Modes `embedded` et `external` disponibles. Voir l'ADR-006
+- LSP YAML: modes `auto` (par défaut), `embedded` et `external`
 - Langage Aether par défaut pour les nouveaux buffers et les fichiers `.aether`
 - Environnement unifié runtime + workspace (résolution déterministe runtime/workspace/fallback)
 

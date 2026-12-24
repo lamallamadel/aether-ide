@@ -1,7 +1,8 @@
 import { AlertTriangle, Bot, Brain, Split, X, Unplug } from 'lucide-react'
 import { useEditorStore } from '../state/editorStore'
 import { useShallow } from 'zustand/react/shallow'
-import type { AiHealthStatus } from '../state/editorStore'
+import type { AiHealthStatus, LanguageServerState } from '../state/editorStore'
+import { aetherLanguageServer } from '../lsp/client/aetherLanguageServer'
 
 const AI_HEALTH_CONFIG: Record<AiHealthStatus, { color: string; label: string; pulse: boolean }> = {
   full:     { color: '#22c55e', label: 'AI Semantic',      pulse: false },
@@ -10,8 +11,15 @@ const AI_HEALTH_CONFIG: Record<AiHealthStatus, { color: string; label: string; p
   loading:  { color: '#6b7280', label: 'AI Loading...',    pulse: true },
 }
 
+const LANGUAGE_SERVER_CONFIG: Record<LanguageServerState['status'], { label: string; tooltip: string }> = {
+  running: { label: 'aether-lsp', tooltip: 'Errors and symbols come from the Aether compiler.' },
+  starting: { label: 'aether-lsp: starting', tooltip: 'Starting the Aether language server.' },
+  failed: { label: 'aether-lsp: failed', tooltip: 'Basic analysis only. Click to try again.' },
+  off: { label: 'Aether: basic analysis', tooltip: 'The Aether language server is not in use.' },
+}
+
 export function StatusBar() {
-  const { editorFontSizePx, perf, activeFileId, aiHealth, indexingError, storageQuotaExceeded, remoteConnection, setRemotePickerOpen, disconnectRemote } = useEditorStore(
+  const { editorFontSizePx, perf, activeFileId, aiHealth, indexingError, storageQuotaExceeded, remoteConnection, setRemotePickerOpen, disconnectRemote, openFiles, diagnosticsByFile, languageServer, openSettings } = useEditorStore(
     useShallow((s) => ({
       editorFontSizePx: s.editorFontSizePx,
       perf: s.perf,
@@ -22,11 +30,24 @@ export function StatusBar() {
       remoteConnection: s.remoteConnection,
       setRemotePickerOpen: s.setRemotePickerOpen,
       disconnectRemote: s.disconnectRemote,
+      openFiles: s.openFiles,
+      diagnosticsByFile: s.diagnosticsByFile,
+      languageServer: s.languageServer,
+      openSettings: s.openSettings,
     }))
   )
 
   const languageLabel = activeFileId ? getLanguageLabel(activeFileId) : 'Plain Text'
   const healthConfig = AI_HEALTH_CONFIG[aiHealth]
+
+  const problems = openFiles.flatMap((id) => diagnosticsByFile[id] ?? [])
+  const errorCount = problems.filter((d) => d.severity === 'error').length
+  const warningCount = problems.length - errorCount
+  const problemsLabel = [
+    `${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`,
+    ...(warningCount > 0 ? [`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`] : []),
+  ].join(', ')
+  const serverConfig = activeFileId?.toLowerCase().endsWith('.aether') ? LANGUAGE_SERVER_CONFIG[languageServer.status] : null
 
   const isRemoteConnected = remoteConnection?.status === 'connected'
   const remoteLabel = isRemoteConnected
@@ -84,10 +105,20 @@ export function StatusBar() {
           <Split size={12} />
           <span>master*</span>
         </button>
-        <button type="button" className="flex items-center gap-1 hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100" aria-label="0 errors">
+        <span className="flex items-center gap-1 px-1.5 py-0.5 text-primary-100" title="In the open files">
           <X size={12} className="rounded-full bg-primary-500/20 p-0.5" />
-          <span>0 errors</span>
-        </button>
+          <span>{problemsLabel}</span>
+        </span>
+        {serverConfig ? (
+          <button
+            type="button"
+            className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100"
+            title={[serverConfig.tooltip, languageServer.detail].filter(Boolean).join(' ')}
+            onClick={() => (languageServer.status === 'failed' ? aetherLanguageServer.restart() : openSettings({ category: 'servers' }))}
+          >
+            {serverConfig.label}
+          </button>
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
         <span className="hover:bg-primary-500/20 px-1.5 py-0.5 rounded cursor-pointer text-primary-100">
@@ -125,6 +156,7 @@ function getHealthTooltip(status: AiHealthStatus): string {
 
 function getLanguageLabel(fileId: string): string {
   const lower = fileId.toLowerCase()
+  if (lower.endsWith('.aether')) return 'Aether'
   if (lower.endsWith('.tsx')) return 'TypeScript React'
   if (lower.endsWith('.ts')) return 'TypeScript'
   if (lower.endsWith('.jsx')) return 'JavaScript React'
