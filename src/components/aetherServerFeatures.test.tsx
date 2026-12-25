@@ -86,3 +86,27 @@ describe('Format Document', () => {
     expect(view().state.doc.toString()).toBe('!fn a(){\nb()\n}\n')
   })
 })
+
+describe('Completion', () => {
+  const typeDot = async () => {
+    act(() => view().dispatch({ changes: { from: 11, insert: '.' }, selection: { anchor: 12 }, userEvent: 'input.type' }))
+    await vi.waitFor(() => expect(screen.getByRole('listbox')).toBeInTheDocument())
+    return screen.getAllByRole('option').map((o) => o.textContent)
+  }
+
+  it('shows what the server offers as soon as a dot is typed', async () => {
+    const ask = vi.spyOn(aetherLanguageServer, 'completion').mockResolvedValue([{ label: 'x', kind: 5, detail: 'i32', sortText: '0x' }])
+    render(<EditorArea />)
+    expect(await typeDot()).toEqual(['xi32'])
+    expect(ask).toHaveBeenCalledWith('a.aether', { line: 1, character: 4 })
+  })
+
+  it('offers the names of the file when the server is not there', async () => {
+    vi.mocked(aetherLanguageServer.ready).mockReturnValue(false)
+    const ask = vi.spyOn(aetherLanguageServer, 'completion')
+    useEditorStore.setState({ files: [{ id: 'root', name: 'w', type: 'folder', isOpen: true, children: [file('a.aether', 'fn a(){\nb()\n}\nfn compute() {}')] }] })
+    render(<EditorArea />)
+    expect(await typeDot()).toContain('compute')
+    expect(ask).not.toHaveBeenCalled()
+  })
+})

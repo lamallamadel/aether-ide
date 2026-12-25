@@ -3,6 +3,7 @@
  * It follows the store, so every change is seen: typing, undo, a tool, a discarded edit.
  * Without the server, the embedded analyser goes on as before (see `useFileSync`).
  */
+import type { ServerCompletion } from '../../lang-aether/completions'
 import { parseFileContent } from '../../services/syntax/syntaxClient'
 import { flushPendingEdits } from '../../state/editorSessions'
 import { useEditorStore, type EditorState } from '../../state/editorStore'
@@ -122,6 +123,11 @@ class AetherLanguageServer {
     const location = Array.isArray(answer) ? answer[0] : answer
     if (!location) return null
     return { fileId: fileIdOfUri(rootPath, location.uri), path: pathOfUri(location.uri), position: location.range.start }
+  }
+
+  async completion(fileId: string, position: LspPosition): Promise<ServerCompletion[]> {
+    const answer = await this.ask<ServerCompletion[] | { items: ServerCompletion[] } | null>('textDocument/completion', fileId, { position })
+    return Array.isArray(answer) ? answer : (answer?.items ?? [])
   }
 
   async formatting(fileId: string): Promise<TextEdit[]> {

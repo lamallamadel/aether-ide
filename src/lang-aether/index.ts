@@ -7,14 +7,14 @@
 import { StreamLanguage, LanguageSupport } from '@codemirror/language'
 import { aetherTokenizer } from './tokenizer'
 import { aetherHighlighting } from './highlight'
-import { aetherCompletions } from './completions'
+import { aetherCompletionSource } from './completions'
 
 const aetherStreamLanguage = StreamLanguage.define(aetherTokenizer)
 
 export function aether(): LanguageSupport {
   return new LanguageSupport(aetherStreamLanguage, [
     aetherHighlighting,
-    aetherStreamLanguage.data.of({ autocomplete: aetherCompletions }),
+    aetherStreamLanguage.data.of({ autocomplete: aetherCompletionSource }),
   ])
 }
 

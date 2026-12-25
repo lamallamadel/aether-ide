@@ -1,6 +1,7 @@
-/** What the editor asks `aether-lsp`: the type under the mouse, definitions and formatting. */
-import { ChangeSet, type Extension } from '@codemirror/state'
+/** What the editor asks `aether-lsp`: the type under the mouse, definitions, completion and formatting. */
+import { ChangeSet, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView, hoverTooltip, keymap } from '@codemirror/view'
+import { aetherCompletionServer } from '../lang-aether/completions'
 import { aetherLanguageServer } from '../lsp/client/aetherLanguageServer'
 import { hoverParts, type HoverPart } from '../lsp/client/lspConversion'
 import { useEditorStore } from '../state/editorStore'
@@ -10,8 +11,8 @@ const MESSAGE_MS = 5000
 
 const say = (message: string) => useEditorStore.getState().announce(message, MESSAGE_MS)
 
-const positionOf = (view: EditorView, offset: number) => {
-  const line = view.state.doc.lineAt(offset)
+const positionOf = ({ state }: { state: EditorState }, offset: number) => {
+  const line = state.doc.lineAt(offset)
   return { line: line.number - 1, character: offset - line.from }
 }
 
@@ -89,6 +90,11 @@ export function aetherServerFeatures(currentFile: () => string | null): Extensio
         event.preventDefault()
         return goToDefinition(view, fileId, offset)
       },
+    }),
+    aetherCompletionServer.of(async (state, offset) => {
+      const fileId = currentFile()
+      if (fileId === null || !aetherLanguageServer.ready(fileId)) throw new Error('aether-lsp is not running')
+      return aetherLanguageServer.completion(fileId, positionOf({ state }, offset))
     }),
     hoverTooltip(async (view, offset) => {
       const fileId = currentFile()
