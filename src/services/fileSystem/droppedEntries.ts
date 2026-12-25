@@ -1,5 +1,6 @@
 /** Files and folders that come from another program. */
 import type { FileNode } from '../../domain/fileNode'
+import { diskWork } from './diskWork'
 import type { EntryPlace } from './workspaceEntries'
 import { importIntoBrowserFolder } from './workspaceEntries'
 
@@ -23,11 +24,12 @@ export async function importEntry(place: EntryPlace, folder: string, dropped: Dr
     if ('handle' in place) {
       const source = await dropped.handle
       if (!source) return { ok: false, error: `"${dropped.name}" cannot be read here.` }
-      return await importIntoBrowserFolder(place.handle, folder, source as FileSystemFileHandle | FileSystemDirectoryHandle)
+      return await diskWork(() => importIntoBrowserFolder(place.handle, folder, source as FileSystemFileHandle | FileSystemDirectoryHandle))
     }
     const copy = window.aetherDesktop?.importEntry
     if (!copy || !dropped.path) return { ok: false, error: `"${dropped.name}" is not a file on this computer.` }
-    return await copy({ root: place.rootPath, distro: place.distro, folder, source: dropped.path })
+    const { path } = dropped
+    return await diskWork(() => copy({ root: place.rootPath, distro: place.distro, folder, source: path }))
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

@@ -22,6 +22,7 @@ import { vectorStore } from './services/db/VectorStore'
 import { THEME_COLORS } from './lib/theme'
 import { registerBuiltinExtensions } from './extensions/builtin/registerBuiltinExtensions'
 import { aetherLspClient } from './lsp/client/aetherLspClient'
+import { followDisk } from './services/fileSystem/followDisk'
 import { aetherLanguageServer } from './lsp/client/aetherLanguageServer'
 import { ExternalHttpLspTransport } from './lsp/client/externalTransport'
 import { yamlLspClient } from './lsp/client/yamlLspClient'
@@ -95,6 +96,8 @@ export default function App() {
   }, [lspMode, externalLspEndpoint])
 
   useEffect(() => aetherLanguageServer.follow(), [])
+
+  useEffect(() => followDisk(), [])
 
   useEffect(() => {
     if (!activeFileId) return

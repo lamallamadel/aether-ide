@@ -56,10 +56,15 @@ export async function readWorkspaceEntry(full, id, limits = LIMITS) {
   return { node, truncated: false }
 }
 
-/** Fills `file.content`, or says why it stays empty. */
+/** Changes when the file changes. */
+const stampOf = ({ mtimeMs, size }) => `${mtimeMs}:${size}`
+
+/** Fills `file.content` and `file.stamp`, or says why there is no text. */
 async function loadText(file, full, limits, used) {
   try {
-    const { size } = await fs.stat(full)
+    const stat = await fs.stat(full)
+    // Taken before the text: a change in between shows up at the next comparison.
+    const { size } = stat
     if (size > limits.fileBytes) {
       file.unavailable = `This file is too large to edit here (${(size / 1024 / 1024).toFixed(1)} MB).`
     } else if (used.total + size > limits.totalBytes) {
@@ -70,15 +75,26 @@ async function loadText(file, full, limits, used) {
       Object.assign(file, decodeText(await fs.readFile(full)))
       if (file.unavailable) used.total -= size
     }
+    file.stamp = stampOf(stat)
   } catch {
     file.unavailable = 'This file cannot be read.'
   }
 }
 
-/** @returns {Promise<{ files: object[], truncated: boolean }>} */
-export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, rootId = 'root') {
+/** Runs `work` on each item, some at the same time. */
+async function forAll(items, work) {
+  let index = 0
+  const next = async () => {
+    while (index < items.length) await work(items[index++])
+  }
+  await Promise.all(Array.from({ length: PARALLEL_READS }, next))
+}
+
+/** The files and folders to show, without the text of the files. */
+async function walk(rootAbs, rootName, limits, rootId) {
   const root = { id: rootId, name: rootName, type: 'folder', isOpen: true, children: [] }
   const found = []
+  const unread = []
   let truncated = false
 
   // Level by level, so that a limit cuts the deepest files and not whole top folders.
@@ -95,7 +111,9 @@ export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, root
         entries = await fs.readdir(dir, { withFileTypes: true })
       } catch (err) {
         if (depth === 0) throw err
-        continue // A folder we may not read stays empty.
+        // A folder we may not read stays empty.
+        if (err.code !== 'ENOENT') unread.push(node.id)
+        continue
       }
       if (depth > 0 && entries.length > MAX_SHOWN) node.isOpen = false
       const hasBuilds = entries.some((entry) => BUILDS_IN_TARGET.includes(entry.name))
@@ -104,7 +122,7 @@ export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, root
         const parentId = prefix.slice(0, -1) || 'root'
         if (entry.isDirectory()) {
           if (EXCLUDED_DIRS.has(entry.name) || (hasBuilds && entry.name === 'target')) continue
-          const folder = { id, name: entry.name, type: 'folder', isOpen: depth < 2, parentId, children: [] }
+          const folder = { id, name: entry.name, type: 'folder', stamp: 'folder', isOpen: depth < 2, parentId, children: [] }
           node.children.push(folder)
           next.push({ node: folder, dir: path.join(dir, entry.name), prefix: `${id}/` })
         } else if (entry.isFile()) {
@@ -121,14 +139,48 @@ export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, root
     level = found.length >= limits.files && truncated ? [] : next
   }
 
+  return { root, found, unread, truncated }
+}
+
+/** @returns {Promise<{ files: object[], truncated: boolean }>} */
+export async function readWorkspaceTree(rootAbs, rootName, limits = LIMITS, rootId = 'root') {
+  const { root, found, truncated } = await walk(rootAbs, rootName, limits, rootId)
   const used = { total: 0, truncated: false }
-  let index = 0
-  const readNext = async () => {
-    while (index < found.length) {
-      const { file, full } = found[index++]
-      await loadText(file, full, limits, used)
+  await forAll(found, ({ file, full }) => loadText(file, full, limits, used))
+  return { files: [root], truncated: truncated || used.truncated }
+}
+
+/** What `readWorkspaceTree` would load, as `Listing` in src/domain/diskChanges.ts. */
+export async function listWorkspace(rootAbs, limits = LIMITS) {
+  const { root, found, unread, truncated } = await walk(rootAbs, '', limits, 'root')
+  const entries = []
+  const addFolders = (node) => {
+    for (const child of node.children) {
+      if (child.type !== 'folder') continue
+      entries.push([child.id, child.stamp])
+      addFolders(child)
     }
   }
-  await Promise.all(Array.from({ length: PARALLEL_READS }, readNext))
-  return { files: [root], truncated: truncated || used.truncated }
+  addFolders(root)
+  await forAll(found, async ({ file, full }) => {
+    try {
+      entries.push([file.id, stampOf(await fs.stat(full))])
+    } catch (err) {
+      if (err.code !== 'ENOENT') entries.push([file.id, ''])
+    }
+  })
+  return { entries, unread, truncated }
+}
+
+/** Some files of the open folder, without those that cannot be read now. */
+export async function readFiles(rootAbs, ids, limits = LIMITS) {
+  const used = { total: 0, truncated: false }
+  const files = ids
+    .filter((id) => typeof id === 'string' && !id.split(/[/\\]/).includes('..'))
+    .map((id) => {
+      const name = path.posix.basename(id)
+      return { id, name, type: 'file', language: languageOf(name), parentId: parentOf(id), content: '' }
+    })
+  await forAll(files, (file) => loadText(file, path.join(rootAbs, file.id), limits, used))
+  return files.filter((file) => file.stamp !== undefined)
 }

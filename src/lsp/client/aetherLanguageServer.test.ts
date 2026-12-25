@@ -182,6 +182,16 @@ describe('aetherLanguageServer', () => {
     expect(store().languageServer).toEqual({ status: 'failed', detail: 'crash' })
   })
 
+  it('sends the same text again when a file it may import changed', async () => {
+    const server = fakeDesktop()
+    unfollow = aetherLanguageServer.follow()
+    aetherLanguageServer.recheck()
+    await settle()
+    server.sent.length = 0
+    aetherLanguageServer.recheck()
+    expect(server.sent).toMatchObject([{ method: 'textDocument/didChange', params: { textDocument: { uri: 'file:///w/a.aether', version: 2 }, contentChanges: [{ text: 'aaa' }] } }])
+  })
+
   it('asks about the current text, and refuses when the file is not followed', async () => {
     const server = fakeDesktop()
     unfollow = aetherLanguageServer.follow()

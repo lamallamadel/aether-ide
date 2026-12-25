@@ -95,6 +95,18 @@ class AetherLanguageServer {
     this.update()
   }
 
+  /** Files that open ones may import changed on the disk: has the open ones examined again. */
+  recheck() {
+    if (!this.running) return
+    for (const document of this.documents.values()) {
+      document.version++
+      this.connection?.notify('textDocument/didChange', {
+        textDocument: { uri: document.uri, version: document.version },
+        contentChanges: [{ text: document.text }],
+      })
+    }
+  }
+
   /** True if the server can answer about this file now. */
   ready(fileId: string): boolean {
     return this.running && this.documents.has(fileId)

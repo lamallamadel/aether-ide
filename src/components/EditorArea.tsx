@@ -12,6 +12,7 @@ import { RunPanel } from './run/RunPanel'
 import { RunToolbar } from './run/RunToolbar'
 import { WorktreeInlineBar } from './WorktreeInlineBar'
 import { AiQuickFixBar } from './AiQuickFixBar'
+import { DiskVersionBar } from './DiskVersionBar'
 import { SettingsView } from './SettingsView'
 import { ExtensionDetailView } from './extensions/ExtensionDetailView'
 import { RunConfigEditor } from './run/RunConfigEditor'
@@ -45,8 +46,8 @@ function TabIcon({ fileId, isActive }: { fileId: string; isActive: boolean }) {
 }
 
 const TabSystem = memo(() => {
-  const { openFiles, activeFileId, setActiveFile, requestCloseFile, unsavedFiles } = useEditorStore(
-    useShallow((s) => ({ openFiles: s.openFiles, activeFileId: s.activeFileId, setActiveFile: s.setActiveFile, requestCloseFile: s.requestCloseFile, unsavedFiles: s.unsavedFiles }))
+  const { openFiles, activeFileId, setActiveFile, requestCloseFile, unsavedFiles, diskVersions } = useEditorStore(
+    useShallow((s) => ({ openFiles: s.openFiles, activeFileId: s.activeFileId, setActiveFile: s.setActiveFile, requestCloseFile: s.requestCloseFile, unsavedFiles: s.unsavedFiles, diskVersions: s.diskVersions }))
   )
 
   return (
@@ -67,6 +68,11 @@ const TabSystem = memo(() => {
             <TabIcon fileId={fileId} isActive={activeFileId === fileId} />
           </span>
           <span className="truncate flex-1">{getTabLabel(fileId)}</span>
+          {fileId in diskVersions ? (
+            <span role="img" aria-label={`${getTabLabel(fileId)}: changed on the disk`} title="Changed on the disk" className="ml-2 text-red-400">
+              !
+            </span>
+          ) : null}
           {fileId in unsavedFiles ? (
             <span role="img" aria-label={`${getTabLabel(fileId)}: unsaved changes`} title="Unsaved changes" className="ml-2 text-amber-300">
               ●
@@ -258,6 +264,7 @@ export function EditorArea() {
       </div>
 
       {activeFileId && !isSpecialView ? <EditorBreadcrumb filePath={activeFileId} /> : null}
+      {activeFileId && !isSpecialView ? <DiskVersionBar fileId={activeFileId} /> : null}
       {activeFileId && !isSpecialView ? <WorktreeInlineBar /> : null}
       {activeFileId && !isSpecialView ? <AiQuickFixBar /> : null}
       <div className="flex-1 relative overflow-hidden min-h-0 flex flex-col">

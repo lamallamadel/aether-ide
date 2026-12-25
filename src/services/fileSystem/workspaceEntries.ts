@@ -1,6 +1,7 @@
 /** Creates, renames, moves and deletes files and folders of the open workspace. */
 import type { EntryChange } from '../../types/aether-desktop'
 import type { ImportResult } from './droppedEntries'
+import { diskWork } from './diskWork'
 import { readEntry } from './fileSystemAccess'
 
 export type EntryPlace =
@@ -13,10 +14,10 @@ type EntryRequest = { op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'd
 
 export async function changeEntry(place: EntryPlace, request: EntryRequest): Promise<EntryResult> {
   try {
-    if ('handle' in place) return await changeInBrowser(place.handle, request)
+    if ('handle' in place) return await diskWork(() => changeInBrowser(place.handle, request))
     const change = window.aetherDesktop?.changeEntry
     if (!change) throw new Error('This version of the application cannot change files.')
-    return await change({ ...request, root: place.rootPath, distro: place.distro })
+    return await diskWork(() => change({ ...request, root: place.rootPath, distro: place.distro }))
   } catch (err) {
     return { ok: false, reason: 'failed', error: err instanceof Error ? err.message : String(err) }
   }

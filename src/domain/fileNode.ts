@@ -8,6 +8,8 @@ export interface FileNode {
   content?: string
   /** Why the file cannot be shown and edited: binary, too large… Its `content` is empty. */
   unavailable?: string
+  /** Changes when the file changes on the disk; 'folder' for a folder. Missing if it was not seen there. */
+  stamp?: string
   isOpen?: boolean
   children?: FileNode[]
   parentId?: string

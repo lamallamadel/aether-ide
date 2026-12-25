@@ -1,3 +1,4 @@
+import type { Listing } from '../domain/diskChanges'
 import type { FileNode } from '../domain/fileNode'
 
 /** WSL distribution info returned by `wsl.exe --list --verbose`. */
@@ -56,6 +57,10 @@ export interface AetherDesktopBridge {
   loadWorkspace: (rootPath: string) => Promise<{ files: FileNode[]; rootPath: string; workspaceLabel: string; truncated?: boolean }>
   writeFileRelative: (rootPath: string, relativePath: string, content: string) => Promise<void>
   readTextRelative: (rootPath: string, relativePath: string) => Promise<string | null>
+  /** What is on the disk now, without the text (see `electron/workspaceTree.mjs`). */
+  listWorkspace?: (request: { root: string; distro?: string }) => Promise<Listing>
+  /** Files that cannot be read now are left out. */
+  readFiles?: (request: { root: string; distro?: string; ids: string[] }) => Promise<FileNode[]>
   /** Creates, renames, moves or deletes a file or a folder (see `electron/workspaceEntries.mjs`). */
   changeEntry?: (request: {
     op: 'createFolder' | 'createFile' | 'rename' | 'copy' | 'delete'
