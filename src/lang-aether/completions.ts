@@ -2,9 +2,12 @@
  * Aether completions for CodeMirror. `aether-lsp` says which names fit; the templates are ours.
  * Without the server: keywords, types, and every name of the file.
  */
-import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { insertCompletionText, pickedCompletion, snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
-import { Facet, type EditorState } from '@codemirror/state'
+import { Facet, type EditorState, type Transaction } from '@codemirror/state'
+import type { EditorView } from '@codemirror/view'
+import { offsetAt } from '../components/textChanges'
+import type { TextEdit } from '../lsp/client/lspConversion'
 import { KEYWORDS, DECLARATION_KEYWORDS, SCALAR_TYPES } from './tokenizer'
 
 /** `${1:name}` marks a field to fill in, reached with Tab. */
@@ -95,7 +98,7 @@ export function aetherCompletions(context: CompletionContext): CompletionResult 
 }
 
 /** A completion item of the Language Server Protocol. The first digit of `sortText` is a rank, 0 being the nearest. */
-export type ServerCompletion = { label: string; kind?: number; detail?: string; sortText?: string }
+export type ServerCompletion = { label: string; kind?: number; detail?: string; sortText?: string; additionalTextEdits?: TextEdit[] }
 type AskServer = (state: EditorState, pos: number) => Promise<ServerCompletion[]>
 
 /** Where to ask for completions; the promise is rejected when no server can answer. */
@@ -128,6 +131,27 @@ function fromServer({ label, kind = 0, detail, sortText }: ServerCompletion, bef
   return snippetCompletion(`${label}(\${})`, completion)
 }
 
+/** Makes `edits`, such as a missing import, in the same step as the completion itself. */
+function withEdits(completion: Completion, edits: TextEdit[] | undefined): Completion {
+  if (!edits?.length) return completion
+  const { apply } = completion
+  return {
+    ...completion,
+    apply: (view: EditorView, chosen: Completion, from: number, to: number) => {
+      const { state } = view
+      const changes = edits.map(({ range, newText }) => ({ from: offsetAt(state.doc, range.start), to: offsetAt(state.doc, range.end), insert: newText }))
+      if (typeof apply !== 'function') {
+        const text = insertCompletionText(state, apply ?? completion.label, from, to)
+        return view.dispatch(text, { changes, annotations: pickedCompletion.of(chosen) })
+      }
+      // A template gives its own transaction, with the places to fill in.
+      const dispatch = ({ changes: own, newSelection, effects }: Transaction) =>
+        view.dispatch({ changes: own, selection: newSelection, effects, userEvent: 'input.complete', scrollIntoView: true }, { changes, annotations: pickedCompletion.of(chosen) })
+      apply({ state, dispatch } as unknown as EditorView, chosen, from, to)
+    },
+  }
+}
+
 export async function aetherCompletionSource(context: CompletionContext): Promise<CompletionResult | null> {
   const ask = context.state.facet(aetherCompletionServer)
   // The templates of the attributes begin with the @.
@@ -144,6 +168,6 @@ export async function aetherCompletionSource(context: CompletionContext): Promis
   }
   if (items.length === 0) return null
   const after = context.state.sliceDoc(context.pos, context.pos + 1)
-  const options = items.map((item) => fromServer(item, before, after))
+  const options = items.map((item) => withEdits(fromServer(item, before, after), item.additionalTextEdits))
   return { from, options: [...options, ...fittingTemplates(new Set(items.map((i) => i.label)))], validFor: /^\w*$/ }
 }

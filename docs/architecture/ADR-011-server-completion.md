@@ -6,6 +6,7 @@
 - **Les modèles restent dans l'IDE** (`match block`, `fn main`…). Un modèle n'apparaît que si le serveur propose son mot-clé à cet endroit.
 - **Une seule demande par mot** : la liste est ensuite filtrée dans l'éditeur pendant la frappe.
 - **Fonctions et méthodes** : les parenthèses sont écrites, avec le curseur dedans s'il y a des paramètres.
+- **Module non importé** : ses noms viennent en dernier, avec l'import à ajouter dans la description. En choisir un écrit aussi l'`import`, et un seul `Ctrl+Z` annule les deux.
 - **Sans serveur**, dans un navigateur par exemple, l'ancienne complétion prend le relais.
 
 ## Où
@@ -16,5 +17,6 @@
 
 ## Limites
 
-- Un nom d'un module qui n'est pas importé n'est pas proposé.
+- Les nœuds, les fonctions `extern` et les programmes (un fichier avec `main`) ne sont proposés que s'ils sont déjà importés.
+- Hors de la bibliothèque standard, la recherche s'arrête au projet : le dossier du `Wind.toml` le plus proche, ou celui du fichier.
 - Les attributs proposés par l'IDE sont ses modèles, pas la liste du serveur.

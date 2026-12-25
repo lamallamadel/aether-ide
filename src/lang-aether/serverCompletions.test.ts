@@ -1,4 +1,5 @@
 import { completionStatus, currentCompletions, startCompletion, acceptCompletion, autocompletion, CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { history, undo } from '@codemirror/commands'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { expect, it, vi } from 'vitest'
@@ -80,4 +81,30 @@ it('writes the parentheses of a call, unless they are there', async () => {
   expect(await insert('Li¦', item('Line', VARIANT, 'Shape::Line(Point, i32)'))).toBe('Line(¦)')
   expect(await insert('Do¦', item('Dot', VARIANT, 'Shape::Dot'))).toBe('Dot¦')
   expect(await insert('Node::¦', item('start', FUNCTION, 'fn start(mut s: S) -> Transition'))).toBe('Node::start¦')
+})
+
+it('adds the import that a name needs, and undoes both at once', async () => {
+  const at = { line: 1, character: 0 }
+  const additionalTextEdits = [{ range: { start: at, end: at }, newText: 'import util\n' }]
+  const choose = async (last: string, answer: ServerCompletion) => {
+    const doc = `import std.io\nfn main() {\n  ${last}`
+    const view = new EditorView({
+      doc, selection: { anchor: doc.length },
+      extensions: [aether(), history(), autocompletion({ interactionDelay: 0 }), aetherCompletionServer.of(async () => [answer])],
+    })
+    startCompletion(view)
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe('active'))
+    acceptCompletion(view)
+    const { head } = view.state.selection.main
+    const text = view.state.doc.toString()
+    undo(view)
+    expect(view.state.doc.toString()).toBe(doc)
+    view.destroy()
+    return `${text.slice(0, head)}¦${text.slice(head)}`
+  }
+  const start = 'import std.io\nimport util\nfn main() {\n  '
+  expect(await choose('tw', { ...item('twice', FUNCTION, 'fn twice(n: i32) -> i32 · import util', 5), additionalTextEdits })).toBe(`${start}twice(¦)`)
+  expect(await choose('no', { ...item('now', FUNCTION, 'fn now() -> i64 · import util', 5), additionalTextEdits })).toBe(`${start}now()¦`)
+  expect(await choose('Po', { ...item('Point', 22, 'struct Point · import util', 5), additionalTextEdits })).toBe(`${start}Point¦`)
+  expect(await choose('No', { ...item('None', VARIANT, 'Option::None · import util', 5), additionalTextEdits })).toBe(`${start}None¦`)
 })
