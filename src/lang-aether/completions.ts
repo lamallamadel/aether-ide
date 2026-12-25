@@ -1,9 +1,13 @@
 /**
- * Aether completions for CodeMirror: keywords, types, attributes, templates and the names of
- * the file. `aether-lsp` offers no completion yet.
+ * Aether completions for CodeMirror. `aether-lsp` says which names fit; the templates are ours.
+ * Without the server: keywords, types, and every name of the file.
  */
-import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { insertCompletionText, pickedCompletion, snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
+import { Facet, type EditorState, type Transaction } from '@codemirror/state'
+import type { EditorView } from '@codemirror/view'
+import { offsetAt } from '../components/textChanges'
+import type { TextEdit } from '../lsp/client/lspConversion'
 import { KEYWORDS, DECLARATION_KEYWORDS, SCALAR_TYPES } from './tokenizer'
 
 /** `${1:name}` marks a field to fill in, reached with Tab. */
@@ -91,4 +95,79 @@ export function aetherCompletions(context: CompletionContext): CompletionResult 
 
   const names = namesInFile(context, from)
   return { from, options: afterDot ? names : [...EVERYTHING, ...names], validFor: /^\w*$/ }
+}
+
+/** A completion item of the Language Server Protocol. The first digit of `sortText` is a rank, 0 being the nearest. */
+export type ServerCompletion = { label: string; kind?: number; detail?: string; sortText?: string; additionalTextEdits?: TextEdit[] }
+type AskServer = (state: EditorState, pos: number) => Promise<ServerCompletion[]>
+
+/** Where to ask for completions; the promise is rejected when no server can answer. */
+export const aetherCompletionServer = Facet.define<AskServer, AskServer | undefined>({ combine: (values) => values[0] })
+
+const KINDS: Record<number, string> = {
+  2: 'method', 3: 'function', 4: 'function', 5: 'property', 6: 'variable', 7: 'type', 8: 'interface', 9: 'namespace',
+  10: 'property', 13: 'enum', 14: 'keyword', 19: 'namespace', 20: 'constant', 22: 'class', 25: 'type',
+}
+const CALLABLE = new Set(['method', 'function', 'constant'])
+const TEMPLATE_OF = new Map(TEMPLATED.map((c) => [c.label, c]))
+
+/** Templates of whole declarations fit where one can start, the others where their first word does. */
+function fittingTemplates(offered: Set<string>): Completion[] {
+  return BLOCK_TEMPLATES.filter(({ label }) => {
+    const word = label.startsWith('@') ? 'fn' : label.split(' ')[0]
+    return offered.has(word) && (offered.has('struct') || word === 'match' || word === 'parallel_scope')
+  }).map(({ label }) => TEMPLATE_OF.get(label)!)
+}
+
+function fromServer({ label, kind = 0, detail, sortText }: ServerCompletion, before: string, after: string): Completion {
+  const completion: Completion = { label, detail: detail || undefined, type: KINDS[kind], boost: 2 - Number(sortText?.[0] ?? 2) }
+  const template = TEMPLATE_OF.get(label)
+  if (template) return { ...template, ...completion, detail: completion.detail ?? template.detail, apply: after === '(' ? undefined : template.apply }
+  // A node is named, not called: Node::start.
+  if (after === '(' || !CALLABLE.has(completion.type ?? '') || (completion.type === 'function' && before === ':' && kind !== 4)) return completion
+  const parameters = detail?.match(/\((self(, )?)?(.*)$/)
+  if (!parameters) return kind === 4 ? { ...completion, apply: `${label}()` } : completion
+  if (parameters[3].startsWith(')')) return { ...completion, apply: `${label}()` }
+  return snippetCompletion(`${label}(\${})`, completion)
+}
+
+/** Makes `edits`, such as a missing import, in the same step as the completion itself. */
+function withEdits(completion: Completion, edits: TextEdit[] | undefined): Completion {
+  if (!edits?.length) return completion
+  const { apply } = completion
+  return {
+    ...completion,
+    apply: (view: EditorView, chosen: Completion, from: number, to: number) => {
+      const { state } = view
+      const changes = edits.map(({ range, newText }) => ({ from: offsetAt(state.doc, range.start), to: offsetAt(state.doc, range.end), insert: newText }))
+      if (typeof apply !== 'function') {
+        const text = insertCompletionText(state, apply ?? completion.label, from, to)
+        return view.dispatch(text, { changes, annotations: pickedCompletion.of(chosen) })
+      }
+      // A template gives its own transaction, with the places to fill in.
+      const dispatch = ({ changes: own, newSelection, effects }: Transaction) =>
+        view.dispatch({ changes: own, selection: newSelection, effects, userEvent: 'input.complete', scrollIntoView: true }, { changes, annotations: pickedCompletion.of(chosen) })
+      apply({ state, dispatch } as unknown as EditorView, chosen, from, to)
+    },
+  }
+}
+
+export async function aetherCompletionSource(context: CompletionContext): Promise<CompletionResult | null> {
+  const ask = context.state.facet(aetherCompletionServer)
+  // The templates of the attributes begin with the @.
+  if (!ask || context.matchBefore(/@\w*/)) return aetherCompletions(context)
+
+  const from = context.matchBefore(/\w+/)?.from ?? context.pos
+  const before = context.state.sliceDoc(Math.max(0, from - 1), from)
+  if (from === context.pos && !context.explicit && !/[.:"/{]/.test(before)) return null
+  let items: ServerCompletion[]
+  try {
+    items = await ask(context.state, context.pos)
+  } catch {
+    return aetherCompletions(context)
+  }
+  if (items.length === 0) return null
+  const after = context.state.sliceDoc(context.pos, context.pos + 1)
+  const options = items.map((item) => withEdits(fromServer(item, before, after), item.additionalTextEdits))
+  return { from, options: [...options, ...fittingTemplates(new Set(items.map((i) => i.label)))], validFor: /^\w*$/ }
 }
