@@ -9,6 +9,9 @@ import { RefreshCw, Square, Trash2 } from 'lucide-react'
 import { useRunStore } from '../../run/runStore'
 import type { RunInstance } from '../../run/types'
 import { stopInstance, restartInstance } from '../../run/runEngine'
+import { isDebugKey } from '../../debug/debugActions'
+import { useDebugStore } from '../../debug/debugStore'
+import { CallStack, DebugButtons } from './DebugControls'
 
 interface Props {
   instanceId: string
@@ -50,6 +53,8 @@ function RunTerminal({ instanceId }: Props) {
       const id = runningPty()
       if (id) pty?.write(id, data)
     })
+    // The window handles these, after the terminal let them go.
+    terminal.attachCustomKeyEventHandler((e) => !isDebugKey(e))
     const resize = terminal.onResize(({ cols, rows }) => {
       const id = runningPty()
       if (id) pty?.resize(id, cols, rows)
@@ -72,7 +77,7 @@ function RunTerminal({ instanceId }: Props) {
     }
   }, [instanceId])
 
-  return <div ref={containerRef} className="flex-1 min-h-0 overflow-hidden px-3 py-2" />
+  return <div ref={containerRef} className="flex-1 min-w-0 min-h-0 overflow-hidden px-3 py-2" />
 }
 
 function describe(instance: RunInstance): { label: string; color: string } {
@@ -85,6 +90,10 @@ function describe(instance: RunInstance): { label: string; color: string } {
 export function RunOutputPane({ instanceId }: Props) {
   const instance = useRunStore((s) => s.instances[instanceId])
   const removeInstance = useRunStore((s) => s.removeInstance)
+  // The keys act on the program that is shown.
+  useEffect(() => useDebugStore.getState().focus(instanceId), [instanceId])
+  const isDebugged = useDebugStore((s) => s.instanceId === instanceId)
+  const isPaused = useDebugStore((s) => s.instanceId === instanceId && s.status === 'paused')
 
   if (!instance) {
     return (
@@ -94,7 +103,7 @@ export function RunOutputPane({ instanceId }: Props) {
     )
   }
 
-  const { label, color } = describe(instance)
+  const { label, color } = isPaused && instance.state === 'running' ? { label: 'paused', color: 'text-yellow-400' } : describe(instance)
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -106,6 +115,7 @@ export function RunOutputPane({ instanceId }: Props) {
         {instance.exitCode != null && (
           <span className="text-[10px] text-gray-500">exit {instance.exitCode}</span>
         )}
+        {isDebugged && <DebugButtons />}
         <div className="flex-1" />
         {isActive(instance) && (
           <button
@@ -137,7 +147,10 @@ export function RunOutputPane({ instanceId }: Props) {
           <Trash2 size={11} />
         </button>
       </div>
-      <RunTerminal instanceId={instanceId} />
+      <div className="flex-1 min-h-0 flex">
+        <RunTerminal instanceId={instanceId} />
+        {isDebugged && <CallStack />}
+      </div>
     </div>
   )
 }

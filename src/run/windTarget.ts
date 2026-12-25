@@ -41,6 +41,18 @@ export function readManifest(text: string): Manifest {
   return manifest
 }
 
+/** Where `wind build` puts the program of a configuration, from the folder it runs in. */
+export function windProgramOf(files: FileNode[], cwd: string, manifestPath: string, bin: string | undefined): string {
+  const id = [...cwd.split('/'), ...manifestPath.split('/')].filter((part) => part && part !== '.').join('/')
+  const manifest = findFile(files, id)
+  if (!manifest) throw new Error(`${id} was not found in the open folder`)
+  const { packageName, bins } = readManifest(manifest.content ?? '')
+  const name = bin || (bins.length === 1 ? bins[0].name : undefined) || packageName
+  if (!packageName || !name || (bins.length > 1 && !bin)) throw new Error(`${id} does not tell which program to debug`)
+  const slash = manifestPath.lastIndexOf('/')
+  return `${slash < 0 ? '.' : manifestPath.slice(0, slash)}/target/debug/${name}`
+}
+
 /** Null if the file is in no package, or if its package cannot tell which program to run. */
 export function windTargetOf(files: FileNode[], fileId: string): WindTarget | null {
   const parts = fileId.split('/')

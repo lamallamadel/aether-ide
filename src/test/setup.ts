@@ -94,6 +94,7 @@ vi.mock('@xterm/xterm', () => ({
     loadAddon = xtermMocks.loadAddon
     onData = xtermMocks.onData
     onResize = xtermMocks.onResize
+    attachCustomKeyEventHandler = vi.fn()
     dispose = xtermMocks.dispose
     cols = xtermMocks.cols
     rows = xtermMocks.rows

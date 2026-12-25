@@ -1,8 +1,9 @@
-import { Bot, CornerDownLeft, Eye, EyeOff, FileCode, FolderOpen, Play, Puzzle, Search, Server, Settings, Terminal, Unplug } from 'lucide-react'
+import { Bot, CornerDownLeft, Eye, EyeOff, FileCode, FolderOpen, Play, Puzzle, Search, Server, Settings, Terminal, Unplug, Bug } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileNode } from '../domain/fileNode'
 import { useShallow } from 'zustand/react/shallow'
 import { SETTINGS_CATEGORIES } from '../config/settingsCategories'
+import { DEBUG_COMMANDS, keyLabel } from '../debug/debugActions'
 import { useEditorStore } from '../state/editorStore'
 import { useRunStore } from '../run/runStore'
 import { launchConfig, launchWindQuick } from '../run/runEngine'
@@ -176,6 +177,13 @@ export function CommandPalette() {
             },
           ]
         : []),
+      ...DEBUG_COMMANDS.map((c) => ({
+        id: `cmd-${c.id}`,
+        name: `Debug: ${c.label} (${keyLabel(c)})`,
+        type: 'command' as const,
+        icon: <Bug size={14} />,
+        action: c.run,
+      })),
       {
         id: 'cmd-run-sidebar',
         name: 'Run: Show Run Configurations',

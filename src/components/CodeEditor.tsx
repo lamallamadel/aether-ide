@@ -13,11 +13,15 @@ import { keymap } from '@codemirror/view'
 import { Annotation, Compartment, EditorState, Facet, type Text } from '@codemirror/state'
 import { EditorView, drawSelection, highlightActiveLine, highlightSpecialChars, lineNumbers } from '@codemirror/view'
 import { showMinimap } from '@replit/codemirror-minimap'
+import type { Breakpoint } from '../debug/breakpoints'
 import type { EditorMetrics } from './EditorPositionBar'
 import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
 import { flushPendingEdits, getEditorSession, keepEditorSession, noteCursor, registerPendingEdits, registerSessionKeeper } from '../state/editorSessions'
 import { aetherServerFeatures, formatDocument, goToDefinition } from './aetherServerFeatures'
+import { BreakpointCondition } from './BreakpointCondition'
+import { breakpointGutter } from './breakpointGutter'
+import { useDebugStore } from '../debug/debugStore'
 import { offsetAt, smallestChange } from './textChanges'
 import { useShallow } from 'zustand/react/shallow'
 import { javascript } from '@codemirror/lang-javascript'
@@ -230,6 +234,8 @@ const aiGutterDataCompartment = new Compartment()
 const fileIdFacetCompartment = new Compartment()
 const listenerCompartment = new Compartment()
 const readOnlyCompartment = new Compartment()
+const debugCompartment = new Compartment()
+const NO_BREAKPOINTS: Breakpoint[] = []
 
 /** Marks a change that comes from the store, which must not be sent back to it. */
 const fromStore = Annotation.define<boolean>()
@@ -327,6 +333,24 @@ export function CodeEditor(props: {
     [value, symbols, syntaxTree]
   )
 
+  const breakpoints = useEditorStore((s) => s.breakpoints[fileId ?? ''] ?? NO_BREAKPOINTS)
+  const stoppedAt = useDebugStore((s) => {
+    const frame = s.status === 'paused' ? s.frames[s.selected] : undefined
+    return frame && frame.fileId === fileId ? frame.line : null
+  })
+  const debugMarks = useMemo(
+    () =>
+      fileId?.endsWith('.aether')
+        ? breakpointGutter(
+            breakpoints,
+            stoppedAt,
+            (line) => useEditorStore.getState().toggleBreakpoint(fileId, line),
+            (line) => useDebugStore.setState({ asking: { fileId, line } })
+          )
+        : [],
+    [fileId, breakpoints, stoppedAt]
+  )
+
   const language = useMemo(() => languageForFile(fileId), [fileId])
   const baseTheme = useMemo(() => {
     const themeConfig = getThemeConfig(theme)
@@ -399,12 +423,14 @@ export function CodeEditor(props: {
     minimapCompartment.reconfigure(minimapExtension(minimap)),
     aiGutterDataCompartment.reconfigure(aiGutterDataFacet.of(gutterData)),
     fileIdFacetCompartment.reconfigure(aetherFileIdFacet.of(fileId)),
+    debugCompartment.reconfigure(debugMarks),
   ]
 
   const createState = (doc: string) =>
     EditorState.create({
       doc,
       extensions: [
+        debugCompartment.of([]),
         lineNumbers(),
         foldGutter(),
         highlightSpecialChars(),
@@ -517,6 +543,10 @@ export function CodeEditor(props: {
   }, [language])
 
   useEffect(() => {
+    viewRef.current?.dispatch({ effects: debugCompartment.reconfigure(debugMarks) })
+  }, [debugMarks])
+
+  useEffect(() => {
     viewRef.current?.dispatch({ effects: themeCompartment.reconfigure(baseTheme) })
   }, [baseTheme])
 
@@ -568,5 +598,10 @@ export function CodeEditor(props: {
     return () => window.removeEventListener('aether-goto-symbol', onGotoSymbol as EventListener)
   }, [fileId])
 
-  return <div ref={hostRef} data-testid="code-editor" className="h-full w-full overflow-hidden" />
+  return (
+    <div className="h-full w-full flex flex-col overflow-hidden">
+      <BreakpointCondition fileId={fileId} />
+      <div ref={hostRef} data-testid="code-editor" className="flex-1 min-h-0 w-full overflow-hidden" />
+    </div>
+  )
 }

@@ -16,6 +16,7 @@ import { registerWslDetectionHandlers } from './wslDetection.mjs'
 import { registerWslFileSystemHandlers, toUncPath } from './wslFileSystem.mjs'
 import { changeEntry, importEntry } from './workspaceEntries.mjs'
 import { registerLspSpawnerHandlers, killAllLspSessions } from './lspSpawner.mjs'
+import { closeAllDebugSessions, registerDebugHandlers } from './debugSpawner.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -181,6 +182,7 @@ if (!gotLock) {
     registerWslDetectionHandlers()
     registerWslFileSystemHandlers()
     registerLspSpawnerHandlers()
+    registerDebugHandlers()
     createWindow()
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -190,6 +192,7 @@ if (!gotLock) {
   app.on('window-all-closed', () => {
     killAllPtySessions()
     killAllLspSessions()
+    closeAllDebugSessions()
     for (const child of npmChildren) { try { child.kill() } catch { /* ignore */ } }
     npmChildren.clear()
     if (process.platform !== 'darwin') app.quit()

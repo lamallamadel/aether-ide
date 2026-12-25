@@ -3,10 +3,10 @@
  * Rendered inside the EditorArea header row.
  */
 import { useState, useRef, useEffect } from 'react'
-import { Play, Square, RotateCcw, ChevronDown, Settings2, Sparkles } from 'lucide-react'
+import { Bug, Play, Square, RotateCcw, ChevronDown, Settings2, Sparkles } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useRunStore } from '../../run/runStore'
-import { launchSelected, stopInstance, restartInstance, launchActiveFile, launchWindQuick } from '../../run/runEngine'
+import { launchSelected, stopInstance, restartInstance, launchActiveFile, launchWindQuick, debugActiveFile, debugSelected, canDebug } from '../../run/runEngine'
 import { useEditorStore } from '../../state/editorStore'
 
 export function RunToolbar() {
@@ -110,6 +110,17 @@ export function RunToolbar() {
           <span className="truncate max-w-[100px]">Run</span>
         </button>
       )}
+      {isAetherFile && (
+        <button
+          type="button"
+          title={`Debug ${activeFileId} (F5)`}
+          onClick={() => void debugActiveFile()}
+          className="flex items-center gap-1 px-2 h-6 rounded text-[11px] text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/20 transition-colors"
+        >
+          <Bug size={10} />
+          <span>Debug</span>
+        </button>
+      )}
       {configurations.length === 0 ? null : (
         <>
       
@@ -186,6 +197,17 @@ export function RunToolbar() {
           className="w-6 h-6 flex items-center justify-center rounded text-green-400 hover:bg-green-400/10 disabled:opacity-30 transition-colors"
         >
           <Play size={12} />
+        </button>
+      )}
+
+      {!isRunning && selectedConfig && canDebug(selectedConfig) && (
+        <button
+          type="button"
+          title={`Debug ${selectedConfig.name}`}
+          onClick={() => void debugSelected()}
+          className="w-6 h-6 flex items-center justify-center rounded text-sky-300 hover:bg-sky-400/10 transition-colors"
+        >
+          <Bug size={12} />
         </button>
       )}
 

@@ -6,7 +6,7 @@ import type { RunConfiguration } from './types'
 import type { AetherProject } from '../config/projectConfig'
 import type { FileNode } from '../domain/fileNode'
 import { useEditorStore } from '../state/editorStore'
-import { launchActiveFile, launchConfig, resolveCommand, restartInstance, stopInstance } from './runEngine'
+import { canDebug, launchActiveFile, launchConfig, resolveCommand, restartInstance, stopInstance } from './runEngine'
 import { useRunStore } from './runStore'
 
 type Options = { id: string; command: string; cwd?: string; wsl?: object }
@@ -222,5 +222,32 @@ describe('runEngine', () => {
       expect(r.cmd).toContain('smoke')
       expect(r.cmd).toContain('test')
     })
+  })
+})
+
+describe('debugging', () => {
+  const folder = '/tmp/aether-debug-x'
+  const wind: RunConfiguration = { id: 'w', name: 'w', type: 'wind', windCommand: 'run', cwd: 'app', windManifest: 'Wind.toml', args: ['x y'] }
+  const manifest = file('app/Wind.toml', '[package]\nname = "app"\n')
+
+  it('builds with the lines of the source, then hands the program to gdb', () => {
+    const { cmd } = resolveCommand({ id: '1', name: 'a', type: 'aether', aetherFile: 'src/a.aether', args: ['x y'] }, '/w', null, false, { folder, files: [] })
+    expect(cmd).toContain('aethercc -g src/a.aether -o "$d"/a &&')
+    expect(cmd).toMatch(/gdb .*--interpreter=mi3.* --args "\$d"\/a 'x y' < "\$c\/in" > "\$c\/out"/)
+    expect(cmd).toContain(`c=${folder}`)
+  })
+
+  it('finds the program that wind builds', () => {
+    const { cmd } = resolveCommand(wind, '/w', null, false, { folder, files: [manifest] })
+    expect(cmd).toContain('wind --manifest Wind.toml build &&')
+    expect(cmd).toContain("--args ./target/debug/app 'x y' <")
+  })
+
+  it('refuses what gdb could not follow', () => {
+    expect(canDebug(wind)).toBe(true)
+    expect(canDebug({ ...wind, windRelease: true })).toBe(false)
+    expect(canDebug({ ...wind, windCommand: 'test' })).toBe(false)
+    expect(canDebug(shell)).toBe(false)
+    expect(() => resolveCommand(wind, '/w', null, false, { folder, files: [] })).toThrow('Wind.toml')
   })
 })

@@ -2,6 +2,7 @@ import { Menu, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { SETTINGS_CATEGORIES } from '../config/settingsCategories'
+import { DEBUG_COMMANDS, keyLabel } from '../debug/debugActions'
 import { useEditorStore } from '../state/editorStore'
 import { isSupported, pickDirectory } from '../services/fileSystem/fileSystemAccess'
 import { getWorkspaceShellKind, pickNativeWorkspaceRootPath } from '../services/fileSystem/workspaceBackend'
@@ -286,6 +287,8 @@ export function MenuBar() {
             else announce('No active process to stop')
           },
         },
+        { kind: 'separator', id: 'run-sep-debug' },
+        ...DEBUG_COMMANDS.map((c) => ({ kind: 'action' as const, id: c.id, label: `${c.label} (${keyLabel(c)})`, action: c.run })),
         { kind: 'separator', id: 'run-sep-1' },
         { kind: 'action', id: 'run-show-sidebar', label: 'Show Run Sidebar', action: () => setSidebarView('run') },
         { kind: 'action', id: 'run-show-panel', label: 'Show Run Panel', action: () => toggleBottomPanel() },
