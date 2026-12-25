@@ -26,15 +26,16 @@ export function RunToolbar() {
     }))
   )
 
-  const { openRunConfigEditor, activeFileId, workspaceHasWindToml } = useEditorStore(
+  const { openRunConfigEditor, activeFileId, workspaceHasWindToml, isOutside } = useEditorStore(
     useShallow((s) => ({
       openRunConfigEditor: s.openRunConfigEditor,
       activeFileId: s.activeFileId,
       workspaceHasWindToml: s.workspaceHasWindToml,
+      isOutside: s.activeFileId !== null && s.activeFileId in s.outsideFiles,
     }))
   )
 
-  const isAetherFile = activeFileId?.endsWith('.aether') ?? false
+  const isAetherFile = !isOutside && (activeFileId?.endsWith('.aether') ?? false)
 
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)

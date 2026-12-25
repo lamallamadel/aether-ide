@@ -44,3 +44,8 @@ it('separates code from text in a hover', () => {
   ])
   expect(hoverParts({ contents: '' })).toEqual([])
 })
+
+it('leaves the full path of a file outside the open folder as it is', () => {
+  expect(fileUri('/w', '/lib/std/a b.aether')).toBe('file:///lib/std/a%20b.aether')
+  expect(fileUri('C:/w', 'C:/lib/x.aether')).toBe('file:///C:/lib/x.aether')
+})

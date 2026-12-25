@@ -43,11 +43,8 @@ describe('Go to Definition', () => {
   })
 
   it('says why when there is nothing to open', async () => {
-    const ask = vi.spyOn(aetherLanguageServer, 'definition').mockResolvedValue({ fileId: null, path: '/lib/std/math.aether', position: { line: 4, character: 0 } })
+    vi.spyOn(aetherLanguageServer, 'definition').mockResolvedValue(null)
     render(<EditorArea />)
-    await press(F12)
-    expect(store().announcement).toBe('Defined outside the open folder: /lib/std/math.aether:5')
-    ask.mockResolvedValue(null)
     await press(F12)
     expect(store().announcement).toBe('No definition found')
     vi.mocked(aetherLanguageServer.ready).mockReturnValue(false)

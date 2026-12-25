@@ -323,8 +323,8 @@ export async function launchSelected(): Promise<string | null> {
  */
 export async function launchActiveFile(): Promise<string | null> {
   const { useEditorStore } = await import('../state/editorStore')
-  const { activeFileId, workspaceRootPath, files } = useEditorStore.getState()
-  if (!activeFileId || !activeFileId.endsWith('.aether')) return null
+  const { activeFileId, workspaceRootPath, files, outsideFiles } = useEditorStore.getState()
+  if (!activeFileId || !activeFileId.endsWith('.aether') || activeFileId in outsideFiles) return null
 
   const name = activeFileId.split('/').pop() ?? activeFileId
   const target = windTargetOf(files, activeFileId)

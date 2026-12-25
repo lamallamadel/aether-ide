@@ -2,10 +2,12 @@
  * Finds and runs `aether-lsp`, here or inside a WSL distribution, and splits its
  * output into JSON-RPC messages. No Electron import, so that Node alone can test it.
  */
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 const HEADER_END = Buffer.from('\r\n\r\n')
 /** Time left to the server to stop by itself once its input is closed. */
@@ -92,6 +94,30 @@ const WSL_SCRIPT = [
 export const wslArguments = (distro, configured) => [
   '-d', distro, '--exec', 'sh', '-lc', WSL_SCRIPT, 'aether-lsp', configured || 'auto',
 ]
+
+const REAL_PATH_TIMEOUT_MS = 10_000
+
+/**
+ * The folder behind `root`, which may be reached through a link, or `root` itself if it is not known.
+ * @param {{ root: string, distro?: string, wslCommand?: string }} options
+ */
+export async function realRoot({ root, distro, wslCommand = 'wsl.exe' }) {
+  try {
+    if (!distro) {
+      const real = await realpath(root)
+      // A Windows drive letter may stand for a network folder, which has no simple URI.
+      return real.startsWith('\\\\') ? root : real
+    }
+    const { stdout } = await promisify(execFile)(wslCommand, ['-d', distro, '--exec', 'realpath', '--', root], {
+      timeout: REAL_PATH_TIMEOUT_MS,
+      windowsHide: true,
+    })
+    const real = stdout.replace(/\r?\n$/, '')
+    return real.startsWith('/') ? real : root
+  } catch {
+    return root
+  }
+}
 
 /**
  * @param {{ distro?: string, serverPath?: string, wslCommand?: string }} options

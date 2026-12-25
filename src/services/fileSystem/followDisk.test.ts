@@ -47,8 +47,13 @@ it('leaves time for the rest when comparing is slow', async () => {
 it('has open Aether files examined again when one changed', async () => {
   const recheck = vi.spyOn(aetherLanguageServer, 'recheck')
   sync.mockResolvedValueOnce(['a.md']).mockResolvedValueOnce(['lib/util.aether'])
+  const outside = vi.fn(async () => [] as string[])
+  useEditorStore.setState({ syncOutsideFiles: outside })
   await vi.advanceTimersByTimeAsync(2100)
   expect(recheck).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(2100)
   expect(recheck).toHaveBeenCalledTimes(1)
+  outside.mockResolvedValueOnce(['/lib/std/math.aether'])
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(recheck).toHaveBeenCalledTimes(2)
 })

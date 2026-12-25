@@ -4,11 +4,15 @@
  */
 import type { EditorState, StateEffect } from '@codemirror/state'
 
+type Cursor = { line: number; character: number }
 type EditorSession = { state: EditorState; scroll: StateEffect<unknown> }
 
 const sessions = new Map<string, EditorSession>()
 const flushers = new Set<() => void>()
 const keepers = new Set<() => void>()
+
+/** The cursor of each file, wherever it was last moved. */
+const cursors = new Map<string, Cursor>()
 
 const keyOf = (paneId: string, fileId: string) => `${paneId}:${fileId}`
 
@@ -23,6 +27,12 @@ export function registerPendingEdits(flush: () => void): () => void {
     flushers.delete(flush)
   }
 }
+
+export function noteCursor(fileId: string, cursor: Cursor) {
+  cursors.set(fileId, cursor)
+}
+
+export const cursorIn = (fileId: string): Cursor => cursors.get(fileId) ?? { line: 0, character: 0 }
 
 export function keepEditorSession(paneId: string, fileId: string, session: EditorSession) {
   sessions.set(keyOf(paneId, fileId), session)
@@ -50,12 +60,19 @@ export function moveEditorSessions(newId: (fileId: string) => string) {
     sessions.delete(key)
     sessions.set(keyOf(pane, newId(fileId)), session)
   }
+  for (const [fileId, cursor] of [...cursors]) {
+    if (newId(fileId) === fileId) continue
+    cursors.delete(fileId)
+    cursors.set(newId(fileId), cursor)
+  }
 }
 
 export function dropEditorSessions(fileId: string) {
   for (const pane of ['primary', 'secondary']) sessions.delete(keyOf(pane, fileId))
+  cursors.delete(fileId)
 }
 
 export function clearEditorSessions() {
   sessions.clear()
+  cursors.clear()
 }

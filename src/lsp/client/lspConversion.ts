@@ -11,10 +11,13 @@ export type Hover = { contents: string | { value: string } | Array<string | { va
 export type Location = { uri: string; range: LspRange }
 export type TextEdit = { range: LspRange; newText: string }
 
+/** Files of the open folder have relative ids; only files outside it have a full path. */
+export const isFullPath = (fileId: string) => /^(\/|[A-Za-z]:\/)/.test(fileId)
+
 const normalized = (path: string) => path.replaceAll('\\', '/')
 
 export function fileUri(rootPath: string, fileId: string): string {
-  const path = `${normalized(rootPath).replace(/\/+$/, '')}/${normalized(fileId)}`
+  const path = isFullPath(fileId) ? fileId : `${normalized(rootPath).replace(/\/+$/, '')}/${normalized(fileId)}`
   const encoded = path
     .split('/')
     .map((part, i) => (i === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)))

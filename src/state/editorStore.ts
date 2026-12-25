@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
 import { applyDiskChanges, filesToRead } from '../domain/diskChanges'
 import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
+import { movedLine } from '../domain/movedLine'
 import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
-import { clearEditorSessions, dropEditorSessions, flushPendingEdits, moveEditorSessions } from './editorSessions'
+import { keepDisplay, storedDisplay } from './displaySettings'
+import { clearEditorSessions, cursorIn, dropEditorSessions, flushPendingEdits, moveEditorSessions } from './editorSessions'
 import { changeEntry, type EntryPlace } from '../services/fileSystem/workspaceEntries'
 import { INITIAL_FILES } from '../domain/fileNode'
 import type { ExtractedSymbol, SerializedTree } from '../services/syntax/syntaxTypes'
@@ -85,6 +87,26 @@ const storedServerPath = (): string => {
     return ''
   }
 }
+
+/** Where the user was: a file, and the cursor in it. */
+export type Place = { fileId: string; line: number; character: number }
+
+const MAX_PLACES = 50
+
+/** What belongs to one workspace: places to return to, and files read outside it. */
+const NOWHERE_ELSE = { jumpsBack: [] as Place[], jumpsForward: [] as Place[], outsideFiles: {} as Record<string, FileNode> }
+
+/** The place on screen, unless it is not a file, as the settings. */
+const currentPlace = (state: EditorState): Place[] => {
+  const fileId = state.activeFileId
+  return fileId !== null && state.findNode(fileId)?.type === 'file' ? [{ fileId, ...cursorIn(fileId) }] : []
+}
+
+/** What a jump leaves behind. */
+const leaving = (state: EditorState) => ({
+  jumpsBack: [...state.jumpsBack, ...currentPlace(state)].slice(-MAX_PLACES),
+  jumpsForward: [],
+})
 
 export interface EditorState {
   files: FileNode[]
@@ -169,6 +191,16 @@ export interface EditorState {
   openFile: (fileId: string) => void
   /** Opens a file and puts the cursor at a place in it, counted from 0. */
   openFileAt: (fileId: string, position: { line: number; character: number }) => void
+  /** Opens a file that is not in the open folder, for reading only. */
+  openOutsideFile: (path: string, position: { line: number; character: number }) => Promise<void>
+  jumpsBack: Place[]
+  jumpsForward: Place[]
+  /** Files outside the open folder, by absolute path. */
+  outsideFiles: Record<string, FileNode>
+  /** Reads the open ones again; returns those that changed. */
+  syncOutsideFiles: () => Promise<string[]>
+  goBack: () => void
+  goForward: () => void
   revealDone: () => void
   /** Shows a short message in the menu bar. */
   announce: (message: string, durationMs?: number) => void
@@ -527,6 +559,21 @@ const rekey = <T>(record: Record<string, T>, newId: (id: string) => string | nul
     })
   )
 
+/** The text of a file by its full path, or null. */
+const readOutside = (path: string): Promise<string | null> => {
+  const slash = path.lastIndexOf('/')
+  const folder = path.slice(0, slash)
+  // `/` and `C:/` are folders, their names without the slash are not.
+  const root = folder === '' || folder.endsWith(':') ? `${folder}/` : folder
+  return nativeReadTextRelative(root, path.slice(slash + 1)).catch(() => null)
+}
+
+const placesAfter = (places: Place[], newId: (id: string) => string | null): Place[] =>
+  places.flatMap((place) => {
+    const fileId = newId(place.fileId)
+    return fileId === null ? [] : [{ ...place, fileId }]
+  })
+
 /** All that the store keeps by file, after files moved or went away (null). */
 const rekeyAll = (state: EditorState, newId: (id: string) => string | null) => {
   const worktreeChanges = rekey(state.worktreeChanges, newId)
@@ -540,6 +587,8 @@ const rekeyAll = (state: EditorState, newId: (id: string) => string | null) => {
     diagnosticsByFile: rekey(state.diagnosticsByFile, newId),
     worktreeChanges,
     openFiles: state.openFiles.flatMap((id) => newId(id) ?? []),
+    jumpsBack: placesAfter(state.jumpsBack, newId),
+    jumpsForward: placesAfter(state.jumpsForward, newId),
   }
 }
 
@@ -547,6 +596,26 @@ const pathIn = (folderId: string, name: string) => (folderId === 'root' ? name :
 
 type Get = () => EditorState
 type Set = (change: (state: EditorState) => Partial<EditorState>) => void
+
+/** Goes to the last of the places `from` that still exists; the present one is added to `to`. */
+function travel(get: Get, set: Set, from: 'jumpsBack' | 'jumpsForward', to: 'jumpsBack' | 'jumpsForward', none: string) {
+  flushPendingEdits()
+  const state = get()
+  const here = currentPlace(state)
+  const isUseful = (place: Place) =>
+    state.findNode(place.fileId)?.type === 'file' && !(here[0]?.fileId === place.fileId && here[0].line === place.line)
+  const index = state[from].map(isUseful).lastIndexOf(true)
+  if (index < 0) return state.announce(none)
+  const place = state[from][index]
+  const openFiles = state.openFiles.includes(place.fileId) ? state.openFiles : [...state.openFiles, place.fileId]
+  set(() => ({
+    [from]: state[from].slice(0, index),
+    [to]: [...state[to], ...here],
+    openFiles,
+    activeFileId: place.fileId,
+    revealTarget: place,
+  }))
+}
 
 async function createEntry(get: Get, set: Set, type: 'file' | 'folder', parentId: string, text: string): Promise<string | null> {
   const before = get()
@@ -683,12 +752,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   unsavedFiles: {},
   diskVersions: {},
   workspaceEpoch: 0,
-  editorFontSizePx: 14,
-  editorWordWrap: false,
-  editorMinimap: true,
-  editorTheme: 'Aether',
-  editorFontFamily: 'JetBrains Mono',
-  ideThemeColor: 'purple',
+  ...NOWHERE_ELSE,
+  ...storedDisplay(),
   lspMode: 'embedded',
   externalLspEndpoint: '',
   aetherServerPath: storedServerPath(),
@@ -724,19 +789,53 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       files: toggleNode(state.files, folderId),
     })),
 
-  openFile: (fileId) =>
+  openFile: (fileId) => {
+    flushPendingEdits()
     set((state) => {
       const isAlreadyOpen = state.openFiles.includes(fileId)
       return {
+        ...(fileId === state.activeFileId ? {} : leaving(state)),
         activeFileId: fileId,
         openFiles: isAlreadyOpen ? state.openFiles : [...state.openFiles, fileId],
       }
-    }),
+    })
+  },
 
   openFileAt: (fileId, position) => {
+    flushPendingEdits()
+    const left = leaving(get())
     get().openFile(fileId)
-    set({ revealTarget: { fileId, ...position } })
+    set({ ...left, revealTarget: { fileId, ...position } })
   },
+  openOutsideFile: async (path, position) => {
+    const { workspaceEpoch } = get()
+    const content = await readOutside(path)
+    if (get().workspaceEpoch !== workspaceEpoch) return
+    if (content === null) return get().announce(`Cannot be read: ${path}`, 5000)
+    const node: FileNode = { id: path, name: path.slice(path.lastIndexOf('/') + 1), type: 'file', content }
+    set((state) => ({ outsideFiles: { ...state.outsideFiles, [path]: node } }))
+    get().openFileAt(path, position)
+  },
+  syncOutsideFiles: async () => {
+    const { workspaceEpoch, openFiles, outsideFiles } = get()
+    const paths = openFiles.filter((id) => id in outsideFiles)
+    const texts = await Promise.all(paths.map(readOutside))
+    if (get().workspaceEpoch !== workspaceEpoch) return []
+    const changed: Record<string, FileNode> = {}
+    paths.forEach((path, i) => {
+      const node = get().outsideFiles[path]
+      const content = texts[i]
+      // A file that is gone or out of reach stays as it is.
+      if (content !== null && content !== node.content) changed[path] = { ...node, content }
+    })
+    const ids = Object.keys(changed)
+    if (ids.length === 0) return []
+    set((state) => ({ outsideFiles: { ...state.outsideFiles, ...changed } }))
+    get().announce(`Reloaded from the disk: ${ids.join(', ')}`, 4000)
+    return ids
+  },
+  goBack: () => travel(get, set, 'jumpsBack', 'jumpsForward', 'No earlier place'),
+  goForward: () => travel(get, set, 'jumpsForward', 'jumpsBack', 'No later place'),
   revealDone: () => set({ revealTarget: null }),
   announce: (message, durationMs = 2000) => {
     window.clearTimeout(announcementTimer)
@@ -773,10 +872,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }),
 
-  setActiveFile: (fileId) => set({ activeFileId: fileId }),
+  setActiveFile: (fileId) => {
+    flushPendingEdits()
+    set((state) => (fileId === state.activeFileId ? {} : { ...leaving(state), activeFileId: fileId }))
+  },
   setFileContent: (fileId, content) => {
     // Its text is not the content of the file: saving it would destroy the file.
-    if (findNode(get().files, fileId)?.unavailable) return
+    if (fileId in get().outsideFiles || findNode(get().files, fileId)?.unavailable) return
     set((state) => ({
       files: updateFileContentInTree(state.files, fileId, content),
       unsavedFiles: trackUnsaved(state, fileId, content),
@@ -982,11 +1084,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   getFileContent: (fileId) => {
-    const node = findNode(get().files, fileId)
-    return node?.content || ''
+    return get().findNode(fileId)?.content || ''
   },
 
-  findNode: (id) => findNode(get().files, id),
+  findNode: (id) => findNode(get().files, id) ?? get().outsideFiles[id] ?? null,
 
   upsertWorktreeChange: (change) =>
     set((state) => ({
@@ -1043,7 +1144,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         files: newFiles,
         unsavedFiles: {},
         diskVersions: {},
-        workspaceEpoch: get().workspaceEpoch + 1,
+        workspaceEpoch: get().workspaceEpoch + 1, ...NOWHERE_ELSE,
         fileHandles: handles,
         workspaceHandle: handle,
         workspaceRootPath: null,
@@ -1100,7 +1201,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         files: newFiles,
         unsavedFiles: {},
         diskVersions: {},
-        workspaceEpoch: get().workspaceEpoch + 1,
+        workspaceEpoch: get().workspaceEpoch + 1, ...NOWHERE_ELSE,
         fileHandles: {},
         workspaceHandle: null,
         workspaceRootPath: rootPath,
@@ -1680,7 +1781,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         files: newFiles,
         unsavedFiles: {},
         diskVersions: {},
-        workspaceEpoch: get().workspaceEpoch + 1,
+        workspaceEpoch: get().workspaceEpoch + 1, ...NOWHERE_ELSE,
         fileHandles: {},
         workspaceHandle: null,
         workspaceRootPath: rootPath,
@@ -1731,7 +1832,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       files: INITIAL_FILES,
       unsavedFiles: {},
       diskVersions: {},
-      workspaceEpoch: get().workspaceEpoch + 1,
+      workspaceEpoch: get().workspaceEpoch + 1, ...NOWHERE_ELSE,
       fileHandles: {},
       workspaceHandle: null,
       workspaceRootPath: null,
@@ -1757,3 +1858,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
 }))
+
+useEditorStore.subscribe(keepDisplay)
+
+/** Places follow their line when the text changes, whoever changes it. */
+useEditorStore.subscribe((now, before) => {
+  if (now.files === before.files && now.outsideFiles === before.outsideFiles) return
+  const { jumpsBack, jumpsForward } = now
+  const texts = new Map<string, [string, string]>()
+  for (const { fileId } of [...jumpsBack, ...jumpsForward]) {
+    if (texts.has(fileId)) continue
+    const old = (findNode(before.files, fileId) ?? before.outsideFiles[fileId])?.content
+    const text = now.getFileContent(fileId)
+    texts.set(fileId, [old ?? text, text])
+  }
+  const follow = (places: Place[]) => {
+    const moved = places.map((place) => {
+      const [old, text] = texts.get(place.fileId)!
+      const line = old === text ? place.line : movedLine(old, text, place.line)
+      return line === place.line ? place : { ...place, line }
+    })
+    return moved.some((place, i) => place !== places[i]) ? moved : places
+  }
+  const next = { jumpsBack: follow(jumpsBack), jumpsForward: follow(jumpsForward) }
+  if (next.jumpsBack !== jumpsBack || next.jumpsForward !== jumpsForward) useEditorStore.setState(next)
+})

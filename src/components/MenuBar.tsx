@@ -255,6 +255,8 @@ export function MenuBar() {
         { kind: 'action', id: 'view-settings', label: 'Open Settings', action: () => openSettings({ open: true }) },
       ],
       Go: [
+        { kind: 'action', id: 'go-back', label: 'Back', action: () => useEditorStore.getState().goBack() },
+        { kind: 'action', id: 'go-forward', label: 'Forward', action: () => useEditorStore.getState().goForward() },
         { kind: 'action', id: 'go-definition', label: 'Go to Definition', action: () => executeEditorCommand('goToDefinition') || announce('Focus the editor first') },
         { kind: 'action', id: 'go-file', label: 'Go to File...', action: () => setCommandPaletteOpen(true) },
         { kind: 'action', id: 'go-symbol', label: 'Go to Symbol...', action: () => setGoToSymbolOpen(true, 'all') },

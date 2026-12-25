@@ -133,6 +133,13 @@ export default function App() {
       const isSave = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !inTerminal
       if (isEditable && !inEditor && !isSave) return
 
+      // The editor has its own keys for this, which differ on a Mac.
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !inTerminal && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault()
+        const { goBack, goForward } = useEditorStore.getState()
+        if (e.key === 'ArrowLeft') goBack()
+        else goForward()
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
         setCommandPaletteOpen(true)
