@@ -25,7 +25,8 @@ export function followDisk(): () => void {
     again = false
     const start = performance.now()
     try {
-      const changed = await useEditorStore.getState().syncWithDisk()
+      const { syncWithDisk, syncOutsideFiles } = useEditorStore.getState()
+      const changed = [...(await syncWithDisk()), ...(await syncOutsideFiles())]
       if (changed.some((id) => id.endsWith('.aether'))) aetherLanguageServer.recheck()
     } catch (err) {
       // The folder is out of reach, for example because WSL stopped: what is open stays.

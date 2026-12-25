@@ -8,7 +8,7 @@ import { aetherLanguageServer } from './aetherLanguageServer'
 type Sent = { id?: number; method?: string; params?: any; error?: unknown }
 
 /** Stands for the Electron side and a server that answers `initialize`. */
-function fakeDesktop(options: { spawnError?: string; silent?: boolean } = {}) {
+function fakeDesktop(options: { spawnError?: string; silent?: boolean; realRoot?: string } = {}) {
   const listeners = new Map<string, Set<(data: unknown) => void>>()
   const spawned: any[] = []
   const sent: Sent[] = []
@@ -26,6 +26,7 @@ function fakeDesktop(options: { spawnError?: string; silent?: boolean } = {}) {
     invoke: async (_channel, opts) => {
       if (options.spawnError) throw new Error(`Error invoking remote method 'aether:lsp-spawn': Error: ${options.spawnError}`)
       spawned.push(opts)
+      return { root: options.realRoot ?? (opts as { root: string }).root }
     },
     send: (channel, id, message) => {
       if (channel === 'aether:lsp-kill') return void killed.push(id as string)
@@ -218,4 +219,19 @@ describe('aetherLanguageServer', () => {
     expect(store().languageServer).toMatchObject({ status: 'starting', detail: expect.stringContaining('initialize') })
     expect(server.killed).toHaveLength(1)
   })
+})
+
+it('names files by their real path when the folder was opened through a link', async () => {
+  const server = fakeDesktop({ realRoot: '/real/w' })
+  unfollow = aetherLanguageServer.follow()
+  await settle()
+  await settle()
+  expect(server.spawned[0].root).toBe('/w')
+  expect(server.sent.find((m) => m.method === 'initialize')?.params.rootUri).toBe('file:///real/w')
+  expect(server.sent.find((m) => m.method === 'textDocument/didOpen')?.params.textDocument.uri).toBe('file:///real/w/a.aether')
+  const answer = aetherLanguageServer.definition('a.aether', { line: 0, character: 0 })
+  const { id } = server.sent.find((m) => m.method === 'textDocument/definition')!
+  const at = { line: 0, character: 0 }
+  server.say({ id, result: { uri: 'file:///real/w/b.aether', range: { start: at, end: at } } })
+  expect(await answer).toMatchObject({ fileId: 'b.aether' })
 })

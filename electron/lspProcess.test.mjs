@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createMessageReader, encodeMessage, findServer, startServer, wslArguments } from './lspProcess.mjs'
+import { createMessageReader, encodeMessage, findServer, realRoot, startServer, wslArguments } from './lspProcess.mjs'
 
 let dir
 const program = (file, text) => {
@@ -73,6 +73,18 @@ describe.skipIf(process.platform === 'win32')('running a server', () => {
   it('exchanges messages and stops when asked', async () => {
     const serverPath = program(path.join(dir, 'echo server'), echo)
     expect(await run({ serverPath })).toMatchObject({ messages: [{ id: 1, text: 'é' }], code: 0 })
+  })
+
+  it('finds the real folder behind a link, here and in a distribution', async () => {
+    const real = path.join(realpathSync(dir), 'real é')
+    mkdirSync(real)
+    const root = path.join(dir, 'link')
+    symlinkSync(real, root)
+    const wslCommand = program(path.join(dir, 'wsl real'), '#!/bin/sh\nshift 3\nexec "$@"\n')
+    expect(await realRoot({ root })).toBe(real)
+    expect(await realRoot({ root, distro: 'Ubuntu', wslCommand })).toBe(real)
+    expect(await realRoot({ root: '/nope' })).toBe('/nope')
+    expect(await realRoot({ root, distro: 'Ubuntu', wslCommand: '/nope' })).toBe(root)
   })
 
   it('reports why a server stopped', async () => {

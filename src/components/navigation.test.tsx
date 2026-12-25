@@ -7,6 +7,9 @@ import { clearEditorSessions } from '../state/editorSessions'
 import { useEditorStore } from '../state/editorStore'
 import { EditorArea } from './EditorArea'
 
+// The first test also loads the editor, which is slow on a busy machine.
+vi.setConfig({ testTimeout: 20_000 })
+
 const file = (id: string, content: string): FileNode => ({ id, name: id, type: 'file', parentId: 'root', content })
 const view = () => EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
 const store = () => useEditorStore.getState()
@@ -54,6 +57,23 @@ describe('Go Back and Go Forward', () => {
     expect(place()).toBe('b.aether:3')
     await forward()
     expect(store().announcement).toBe('No later place')
+  })
+
+  it('follows the text when lines are added above, here or by another program', async () => {
+    render(<EditorArea />)
+    cursor(3)
+    act(() => store().openFileAt('b.aether', { line: 2, character: 0 }))
+    act(() => store().openFileAt('a.aether', { line: 0, character: 0 }))
+    act(() => view().dispatch({ changes: { from: 0, insert: 'new\nnew\n' }, selection: { anchor: 0 } }))
+    // Leaving at once: the store has not yet seen what was typed.
+    act(() => store().setActiveFile('b.aether'))
+    act(() => store().setFileContent('b.aether', '0\n1\n2\n3\n'))
+    await back()
+    expect(place()).toBe('a.aether:1')
+    await back()
+    expect(place()).toBe('b.aether:4')
+    await back()
+    expect(place()).toBe('a.aether:5')
   })
 
   it('forgets the later places after a new jump', async () => {
@@ -109,6 +129,25 @@ describe('a file outside the open folder', () => {
     expect(place()).toBe('a.aether:2')
     expect(view().state.readOnly).toBe(false)
     expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('follows the disk while it is open', async () => {
+    render(<EditorArea />)
+    await goThere()
+    expect(await store().syncOutsideFiles()).toEqual([])
+    readTextRelative.mockResolvedValue('// new\nimport std.io\nfn sqrt() {}\n')
+    await act(async () => expect(await store().syncOutsideFiles()).toEqual([MATH]))
+    expect(place()).toBe(`${MATH}:3`)
+    expect(view().state.doc.toString()).toContain('// new')
+    expect(store().announcement).toBe(`Reloaded from the disk: ${MATH}`)
+    // Gone or out of reach: what is open stays.
+    readTextRelative.mockResolvedValue(null)
+    expect(await store().syncOutsideFiles()).toEqual([])
+    expect(store().getFileContent(MATH)).toContain('// new')
+    act(() => void store().requestCloseFile(MATH))
+    readTextRelative.mockClear()
+    await store().syncOutsideFiles()
+    expect(readTextRelative).not.toHaveBeenCalled()
   })
 
   it('says so when it cannot be read', async () => {

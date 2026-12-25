@@ -54,6 +54,8 @@ class AetherLanguageServer {
   private running = false
   private target: Target | null = null
   private targetKey = 'null'
+  /** The open folder as the server names it, without links. */
+  private rootPath = ''
   private readonly documents = new Map<string, OpenDocument>()
   private failures = 0
   private startedAt = 0
@@ -64,6 +66,7 @@ class AetherLanguageServer {
     const unsubscribe = useEditorStore.subscribe((state, before) => {
       if (
         state.files !== before.files ||
+        state.outsideFiles !== before.outsideFiles ||
         state.openFiles !== before.openFiles ||
         state.lspMode !== before.lspMode ||
         state.workspaceRootPath !== before.workspaceRootPath ||
@@ -118,11 +121,10 @@ class AetherLanguageServer {
   }
 
   async definition(fileId: string, position: LspPosition): Promise<Definition | null> {
-    const rootPath = this.target?.rootPath ?? ''
     const answer = await this.ask<Location | Location[] | null>('textDocument/definition', fileId, { position })
     const location = Array.isArray(answer) ? answer[0] : answer
     if (!location) return null
-    return { fileId: fileIdOfUri(rootPath, location.uri), path: pathOfUri(location.uri), position: location.range.start }
+    return { fileId: fileIdOfUri(this.rootPath, location.uri), path: pathOfUri(location.uri), position: location.range.start }
   }
 
   async completion(fileId: string, position: LspPosition): Promise<ServerCompletion[]> {
@@ -182,10 +184,12 @@ class AetherLanguageServer {
     this.startedAt = Date.now()
     useEditorStore.getState().setLanguageServer({ status: 'starting' })
     try {
-      await connection.start({ distro: target.distro, serverPath: target.serverPath })
+      const root = await connection.start({ root: target.rootPath, distro: target.distro, serverPath: target.serverPath })
+      if (this.connection !== connection) return
+      this.rootPath = root
       await connection.request('initialize', {
         processId: null,
-        rootUri: fileUri(target.rootPath, '').replace(/\/$/, ''),
+        rootUri: fileUri(root, '').replace(/\/$/, ''),
         capabilities: {
           textDocument: {
             publishDiagnostics: { versionSupport: true },
@@ -240,8 +244,8 @@ class AetherLanguageServer {
 
   /** Sends what changed since the last call: opened, modified and closed files. */
   private sendDocuments() {
-    const { connection, target } = this
-    if (!connection || !target) return
+    const { connection } = this
+    if (!connection) return
     const state = useEditorStore.getState()
     const open = new Set(openAetherFiles(state))
 
@@ -256,7 +260,7 @@ class AetherLanguageServer {
       const text = state.getFileContent(fileId)
       const document = this.documents.get(fileId)
       if (!document) {
-        const uri = fileUri(target.rootPath, fileId)
+        const uri = fileUri(this.rootPath, fileId)
         this.documents.set(fileId, { uri, version: 1, text })
         connection.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'aether', version: 1, text } })
       } else if (document.text !== text) {

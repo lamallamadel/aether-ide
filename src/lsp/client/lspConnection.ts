@@ -33,7 +33,8 @@ export class LspConnection {
     return window.__aetherIpc !== undefined
   }
 
-  async start(options: { distro?: string; serverPath?: string }): Promise<void> {
+  /** Returns the real path of `root`, which may be a link: the server only names real paths. */
+  async start(options: { root: string; distro?: string; serverPath?: string }): Promise<string> {
     const ipc = window.__aetherIpc
     if (!ipc) throw new Error('Language servers need the desktop application')
     this.open = true
@@ -49,14 +50,16 @@ export class LspConnection {
         this.handlers.onExit(reason || `aether-lsp stopped (code ${code ?? 'unknown'})`)
       })
     )
+    let answer: { root?: string } | undefined
     try {
-      await ipc.invoke('aether:lsp-spawn', { id: this.id, ...options })
+      answer = (await ipc.invoke('aether:lsp-spawn', { id: this.id, ...options })) as typeof answer
     } catch (err) {
       this.close()
       throw err
     }
     // `dispose` may have been called while the process was starting.
     if (!this.open) ipc.send('aether:lsp-kill', this.id)
+    return answer?.root ?? options.root
   }
 
   request<T>(method: string, params: unknown): Promise<T> {

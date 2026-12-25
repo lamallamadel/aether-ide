@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
 import { applyDiskChanges, filesToRead } from '../domain/diskChanges'
 import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
+import { movedLine } from '../domain/movedLine'
 import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
 import { keepDisplay, storedDisplay } from './displaySettings'
@@ -196,6 +197,8 @@ export interface EditorState {
   jumpsForward: Place[]
   /** Files outside the open folder, by absolute path. */
   outsideFiles: Record<string, FileNode>
+  /** Reads the open ones again; returns those that changed. */
+  syncOutsideFiles: () => Promise<string[]>
   goBack: () => void
   goForward: () => void
   revealDone: () => void
@@ -556,6 +559,15 @@ const rekey = <T>(record: Record<string, T>, newId: (id: string) => string | nul
     })
   )
 
+/** The text of a file by its full path, or null. */
+const readOutside = (path: string): Promise<string | null> => {
+  const slash = path.lastIndexOf('/')
+  const folder = path.slice(0, slash)
+  // `/` and `C:/` are folders, their names without the slash are not.
+  const root = folder === '' || folder.endsWith(':') ? `${folder}/` : folder
+  return nativeReadTextRelative(root, path.slice(slash + 1)).catch(() => null)
+}
+
 const placesAfter = (places: Place[], newId: (id: string) => string | null): Place[] =>
   places.flatMap((place) => {
     const fileId = newId(place.fileId)
@@ -587,6 +599,7 @@ type Set = (change: (state: EditorState) => Partial<EditorState>) => void
 
 /** Goes to the last of the places `from` that still exists; the present one is added to `to`. */
 function travel(get: Get, set: Set, from: 'jumpsBack' | 'jumpsForward', to: 'jumpsBack' | 'jumpsForward', none: string) {
+  flushPendingEdits()
   const state = get()
   const here = currentPlace(state)
   const isUseful = (place: Place) =>
@@ -776,7 +789,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       files: toggleNode(state.files, folderId),
     })),
 
-  openFile: (fileId) =>
+  openFile: (fileId) => {
+    flushPendingEdits()
     set((state) => {
       const isAlreadyOpen = state.openFiles.includes(fileId)
       return {
@@ -784,25 +798,41 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         activeFileId: fileId,
         openFiles: isAlreadyOpen ? state.openFiles : [...state.openFiles, fileId],
       }
-    }),
+    })
+  },
 
   openFileAt: (fileId, position) => {
+    flushPendingEdits()
     const left = leaving(get())
     get().openFile(fileId)
     set({ ...left, revealTarget: { fileId, ...position } })
   },
   openOutsideFile: async (path, position) => {
     const { workspaceEpoch } = get()
-    const slash = path.lastIndexOf('/')
-    const folder = path.slice(0, slash)
-    // `/` and `C:/` are folders, their names without the slash are not.
-    const root = folder === '' || folder.endsWith(':') ? `${folder}/` : folder
-    const content = await nativeReadTextRelative(root, path.slice(slash + 1)).catch(() => null)
+    const content = await readOutside(path)
     if (get().workspaceEpoch !== workspaceEpoch) return
     if (content === null) return get().announce(`Cannot be read: ${path}`, 5000)
-    const node: FileNode = { id: path, name: path.slice(slash + 1), type: 'file', content }
+    const node: FileNode = { id: path, name: path.slice(path.lastIndexOf('/') + 1), type: 'file', content }
     set((state) => ({ outsideFiles: { ...state.outsideFiles, [path]: node } }))
     get().openFileAt(path, position)
+  },
+  syncOutsideFiles: async () => {
+    const { workspaceEpoch, openFiles, outsideFiles } = get()
+    const paths = openFiles.filter((id) => id in outsideFiles)
+    const texts = await Promise.all(paths.map(readOutside))
+    if (get().workspaceEpoch !== workspaceEpoch) return []
+    const changed: Record<string, FileNode> = {}
+    paths.forEach((path, i) => {
+      const node = get().outsideFiles[path]
+      const content = texts[i]
+      // A file that is gone or out of reach stays as it is.
+      if (content !== null && content !== node.content) changed[path] = { ...node, content }
+    })
+    const ids = Object.keys(changed)
+    if (ids.length === 0) return []
+    set((state) => ({ outsideFiles: { ...state.outsideFiles, ...changed } }))
+    get().announce(`Reloaded from the disk: ${ids.join(', ')}`, 4000)
+    return ids
   },
   goBack: () => travel(get, set, 'jumpsBack', 'jumpsForward', 'No earlier place'),
   goForward: () => travel(get, set, 'jumpsForward', 'jumpsBack', 'No later place'),
@@ -842,7 +872,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }),
 
-  setActiveFile: (fileId) => set((state) => (fileId === state.activeFileId ? {} : { ...leaving(state), activeFileId: fileId })),
+  setActiveFile: (fileId) => {
+    flushPendingEdits()
+    set((state) => (fileId === state.activeFileId ? {} : { ...leaving(state), activeFileId: fileId }))
+  },
   setFileContent: (fileId, content) => {
     // Its text is not the content of the file: saving it would destroy the file.
     if (fileId in get().outsideFiles || findNode(get().files, fileId)?.unavailable) return
@@ -1827,3 +1860,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 }))
 
 useEditorStore.subscribe(keepDisplay)
+
+/** Places follow their line when the text changes, whoever changes it. */
+useEditorStore.subscribe((now, before) => {
+  if (now.files === before.files && now.outsideFiles === before.outsideFiles) return
+  const { jumpsBack, jumpsForward } = now
+  const texts = new Map<string, [string, string]>()
+  for (const { fileId } of [...jumpsBack, ...jumpsForward]) {
+    if (texts.has(fileId)) continue
+    const old = (findNode(before.files, fileId) ?? before.outsideFiles[fileId])?.content
+    const text = now.getFileContent(fileId)
+    texts.set(fileId, [old ?? text, text])
+  }
+  const follow = (places: Place[]) => {
+    const moved = places.map((place) => {
+      const [old, text] = texts.get(place.fileId)!
+      const line = old === text ? place.line : movedLine(old, text, place.line)
+      return line === place.line ? place : { ...place, line }
+    })
+    return moved.some((place, i) => place !== places[i]) ? moved : places
+  }
+  const next = { jumpsBack: follow(jumpsBack), jumpsForward: follow(jumpsForward) }
+  if (next.jumpsBack !== jumpsBack || next.jumpsForward !== jumpsForward) useEditorStore.setState(next)
+})
