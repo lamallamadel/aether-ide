@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { FileNode } from '../domain/fileNode'
+import { applyDiskChanges, filesToRead } from '../domain/diskChanges'
 import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
 import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
@@ -8,7 +9,7 @@ import { changeEntry, type EntryPlace } from '../services/fileSystem/workspaceEn
 import { INITIAL_FILES } from '../domain/fileNode'
 import type { ExtractedSymbol, SerializedTree } from '../services/syntax/syntaxTypes'
 import type { PerfMetrics } from '../services/perf/perfMonitor'
-import { readDirectoryRecursive, writeFileContent } from '../services/fileSystem/fileSystemAccess'
+import { readDirectoryRecursive, readTextNow, writeFileContent } from '../services/fileSystem/fileSystemAccess'
 import type { AetherLspMode, LspDiagnostic } from '../lsp/server/aetherEmbeddedServer'
 import type { RuntimeEnvironment, WorkspaceEnvironment, WorkspaceEnvironmentStatus, ResolvedEnvironment } from '../config/environment'
 import { resolveEnvironment } from '../config/environment'
@@ -19,7 +20,9 @@ import {
   writeWorkspaceProjectConfig,
   writeWorkspaceProjectConfigNative,
 } from '../config/workspaceProjectConfig'
-import { nativeLoadWorkspace, nativeWriteFileRelative, setRemoteFiles } from '../services/fileSystem/electronNativeWorkspace'
+import { diskWork, watchDiskWork } from '../services/fileSystem/diskWork'
+import { lookAtDisk } from '../services/fileSystem/readDisk'
+import { nativeLoadWorkspace, nativeReadTextRelative, nativeWriteFileRelative, setRemoteFiles } from '../services/fileSystem/electronNativeWorkspace'
 import type { WorkspaceProvider } from '../services/fileSystem/workspaceProvider'
 import type { RemoteConnectionStatus } from '../types/aether-desktop'
 import type { AetherProject, AetherSdk } from '../config/projectConfig'
@@ -118,6 +121,8 @@ export interface EditorState {
   worktreeChanges: Record<string, { fileId: string; originalContent: string; proposedContent: string }>
   /** Modified files, with the content they have on disk. */
   unsavedFiles: Record<string, string>
+  /** Files that another program changed or deleted, and the user has to decide about; see `DiskState`. */
+  diskVersions: Record<string, FileNode | null>
   /** Changes each time another workspace is loaded, so that editors start afresh. */
   workspaceEpoch: number
   editorFontSizePx: number
@@ -222,7 +227,14 @@ export interface EditorState {
   clearWorktree: () => void
   loadProjectFromDirectory: (handle: FileSystemDirectoryHandle) => Promise<void>
   loadProjectFromNativePath: (absolutePath: string) => Promise<void>
-  saveFileToDisk: (fileId: string) => Promise<boolean>
+  /** Returns false, and says why, if it was not saved. Never replaces a version of the disk that the user has not seen, unless `force`. */
+  saveFileToDisk: (fileId: string, options?: { force?: boolean }) => Promise<boolean>
+  /** Takes over what other programs did; returns the files that changed. Fails if the open folder cannot be read. */
+  syncWithDisk: () => Promise<string[]>
+  /** Drops the unsaved changes of a file in `diskVersions`. */
+  takeDiskVersion: (fileId: string) => void
+  /** Saves over the version of the disk. */
+  keepMyVersion: (fileId: string) => Promise<boolean>
   saveFileAsInWorkspace: (fileId: string, targetPath: string) => Promise<{ ok: boolean; fileId?: string; error?: string }>
   hasFileHandle: (fileId: string) => boolean
   /** Each returns what went wrong, or null. */
@@ -278,11 +290,27 @@ const trackSaved = (state: EditorState, fileId: string, written: string): Record
   return without(state.unsavedFiles, fileId)
 }
 
-const without = (files: Record<string, string>, fileId: string): Record<string, string> => {
+const without = <T>(files: Record<string, T>, fileId: string): Record<string, T> => {
   if (!(fileId in files)) return files
   const next = { ...files }
   delete next[fileId]
   return next
+}
+
+/** `state` after the user took what the disk holds of a file, or gave up one that was deleted. */
+const withDiskVersion = (state: EditorState, fileId: string) => {
+  const version = state.diskVersions[fileId]
+  if (version === undefined) return {}
+  const replace = (nodes: FileNode[]): FileNode[] =>
+    nodes.flatMap((n) => {
+      if (n.id !== fileId) return n.children && isInside(fileId, n.id === 'root' ? fileId : n.id) ? { ...n, children: replace(n.children) } : n
+      return version ? { ...n, content: version.content, unavailable: version.unavailable } : []
+    })
+  return {
+    files: replace(state.files),
+    unsavedFiles: without(state.unsavedFiles, fileId),
+    diskVersions: without(state.diskVersions, fileId),
+  }
 }
 
 /** Loading another workspace drops the current files: ask first if some are not saved. */
@@ -505,6 +533,7 @@ const rekeyAll = (state: EditorState, newId: (id: string) => string | null) => {
   for (const [fileId, change] of Object.entries(worktreeChanges)) worktreeChanges[fileId] = { ...change, fileId }
   return {
     unsavedFiles: rekey(state.unsavedFiles, newId),
+    diskVersions: rekey(state.diskVersions, newId),
     fileHandles: rekey(state.fileHandles, newId),
     syntaxTrees: rekey(state.syntaxTrees, newId),
     symbolsByFile: rekey(state.symbolsByFile, newId),
@@ -652,6 +681,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   perf: { longTaskCount: 0, longTaskMaxMs: 0, slowFrameCount: 0, slowFrameMaxMs: 0 },
   worktreeChanges: {},
   unsavedFiles: {},
+  diskVersions: {},
   workspaceEpoch: 0,
   editorFontSizePx: 14,
   editorWordWrap: false,
@@ -737,6 +767,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         newActiveId = newOpenFiles.length > 0 ? newOpenFiles[newOpenFiles.length - 1] : null
       }
       return {
+        ...withDiskVersion(state, fileId),
         openFiles: newOpenFiles,
         activeFileId: newActiveId,
       }
@@ -1011,6 +1042,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({
         files: newFiles,
         unsavedFiles: {},
+        diskVersions: {},
         workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: handles,
         workspaceHandle: handle,
@@ -1067,6 +1099,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({
         files: newFiles,
         unsavedFiles: {},
+        diskVersions: {},
         workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: {},
         workspaceHandle: null,
@@ -1099,46 +1132,97 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  saveFileToDisk: async (fileId) => {
+  saveFileToDisk: async (fileId, { force = false } = {}) => {
     flushPendingEdits()
-    if (findNode(get().files, fileId)?.unavailable) return false
-    const saved = (content: string) => set((state) => ({ unsavedFiles: trackSaved(state, fileId, content) }))
-    const provider = get().activeProvider
-    const rootPath = get().workspaceRootPath
-    if (provider && rootPath) {
-      try {
-        const content = get().getFileContent(fileId)
-        await provider.writeFile(rootPath, fileId.replaceAll('\\', '/'), content)
-        saved(content)
-        return true
-      } catch (err) {
-        console.error('saveFileToDisk failed', err)
-        return false
-      }
+    const before = get()
+    const node = findNode(before.files, fileId)
+    if (node?.unavailable) return false
+    const { activeProvider: provider, workspaceRootPath: rootPath } = before
+    const handle = before.fileHandles[fileId]
+    if (!rootPath && !handle) return false
+    const path = fileId.replaceAll('\\', '/')
+    const readNow = () => {
+      if (!rootPath) return readTextNow(handle)
+      return provider ? provider.readFile(rootPath, path) : nativeReadTextRelative(rootPath, path)
     }
-    if (rootPath) {
-      try {
-        const content = get().getFileContent(fileId)
-        await nativeWriteFileRelative(rootPath, fileId.replaceAll('\\', '/'), content)
-        saved(content)
-        return true
-      } catch (err) {
-        console.error('saveFileToDisk failed', err)
-        return false
-      }
+    const write = (content: string) => {
+      if (!rootPath) return writeFileContent(handle, content)
+      return provider ? provider.writeFile(rootPath, path, content) : nativeWriteFileRelative(rootPath, path, content)
     }
-    const handle = get().fileHandles[fileId]
-    if (!handle) return false
     try {
+      if (!force) {
+        const onDisk = await readNow()
+        if (get().workspaceEpoch !== before.workspaceEpoch) return false
+        const current = get().getFileContent(fileId)
+        const known = get().unsavedFiles[fileId] ?? current
+        if (typeof onDisk === 'string' && onDisk !== known && onDisk !== current) {
+          if (!(fileId in get().unsavedFiles)) {
+            // Nothing to save, only something to load.
+            set((state) => ({ files: updateFileContentInTree(state.files, fileId, onDisk) }))
+            return true
+          }
+          const version: FileNode = { id: fileId, name: fileId, type: 'file', ...node, content: onDisk, stamp: undefined }
+          set((state) => ({ diskVersions: { ...state.diskVersions, [fileId]: version } }))
+          get().announce(`Not saved: "${fileId}" was changed on the disk by another program.`, 6000)
+          return false
+        }
+      }
+      flushPendingEdits()
       const content = get().getFileContent(fileId)
-      await writeFileContent(handle, content)
-      saved(content)
+      await diskWork(() => write(content))
+      if (get().workspaceEpoch !== before.workspaceEpoch) return true
+      set((state) => ({ unsavedFiles: trackSaved(state, fileId, content), diskVersions: without(state.diskVersions, fileId) }))
       return true
     } catch (err) {
       console.error('saveFileToDisk failed', err)
+      get().announce(`"${fileId}" could not be saved: ${err instanceof Error ? err.message : String(err)}`, 6000)
       return false
     }
   },
+
+  syncWithDisk: async () => {
+    const before = get()
+    const place = placeOf(before)
+    const undisturbed = watchDiskWork()
+    if (!place || !undisturbed) return []
+    const disk = await lookAtDisk(place)
+    const isCurrent = () => get().workspaceEpoch === before.workspaceEpoch && undisturbed()
+    if (!disk || !isCurrent()) return []
+    const wanted = filesToRead(get().files, disk.listing)
+    const { nodes, fileHandles } = wanted.length > 0 ? await disk.read(wanted) : { nodes: [] }
+    if (!isCurrent()) return []
+
+    flushPendingEdits()
+    const state = get()
+    const { reloaded, removed, ...next } = applyDiskChanges(state, disk.listing, nodes)
+    if (next.files === state.files) return []
+    const gone = new Set(removed)
+    set((now) => ({
+      ...(removed.length > 0 ? rekeyAll(now, (id) => (gone.has(id) ? null : id)) : {}),
+      ...next,
+      ...(fileHandles ? { fileHandles: { ...rekey(now.fileHandles, (id) => (gone.has(id) ? null : id)), ...fileHandles } } : {}),
+      workspaceHasWindToml: treeHasWindToml(next.files),
+    }))
+    const shown = reloaded.filter((id) => state.openFiles.includes(id))
+    if (shown.length > 0) {
+      const more = shown.length > 3 ? ` and ${shown.length - 3} more` : ''
+      get().announce(`Reloaded from the disk: ${shown.slice(0, 3).join(', ')}${more}`, 4000)
+    }
+    return [...nodes.map((n) => n.id), ...removed]
+  },
+
+  takeDiskVersion: (fileId) => {
+    flushPendingEdits()
+    const version = get().diskVersions[fileId]
+    if (version === undefined) return
+    if (version === null) {
+      get().closeFile(fileId)
+      return
+    }
+    set((state) => ({ ...withDiskVersion(state, fileId) }))
+  },
+
+  keepMyVersion: (fileId) => get().saveFileToDisk(fileId, { force: true }),
 
   saveFileAsInWorkspace: async (fileId, targetPath) => {
     flushPendingEdits()
@@ -1153,7 +1237,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const nativeRoot = get().workspaceRootPath
     if (nativeRoot) {
       try {
-        await nativeWriteFileRelative(nativeRoot, normalized, content)
+        await diskWork(() => nativeWriteFileRelative(nativeRoot, normalized, content))
         set((state) => {
           let files = upsertFileInWorkspaceTree(state.files, normalized, content)
           if (fileId !== normalized && fileId.startsWith('Untitled-')) {
@@ -1190,6 +1274,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           return {
             files,
             unsavedFiles: unsavedAfterSaveAs(state, fileId, normalized),
+            diskVersions: without(state.diskVersions, normalized),
             activeFileId: normalized,
             openFiles,
             syntaxTrees,
@@ -1214,7 +1299,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         directory = await directory.getDirectoryHandle(folder, { create: true })
       }
       const fileHandle = await directory.getFileHandle(name, { create: true })
-      await writeFileContent(fileHandle, content)
+      await diskWork(() => writeFileContent(fileHandle, content))
 
       set((state) => {
         let files = upsertFileInWorkspaceTree(state.files, normalized, content)
@@ -1255,6 +1340,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         return {
           files,
           unsavedFiles: unsavedAfterSaveAs(state, fileId, normalized),
+            diskVersions: without(state.diskVersions, normalized),
           fileHandles: { ...state.fileHandles, [normalized]: fileHandle },
           activeFileId: normalized,
           openFiles,
@@ -1593,6 +1679,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({
         files: newFiles,
         unsavedFiles: {},
+        diskVersions: {},
         workspaceEpoch: get().workspaceEpoch + 1,
         fileHandles: {},
         workspaceHandle: null,
@@ -1643,6 +1730,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeProvider: null,
       files: INITIAL_FILES,
       unsavedFiles: {},
+      diskVersions: {},
       workspaceEpoch: get().workspaceEpoch + 1,
       fileHandles: {},
       workspaceHandle: null,

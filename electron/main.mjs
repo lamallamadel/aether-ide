@@ -10,6 +10,7 @@ import {
   readTextUnderRoot,
   writeFileUnderRoot,
 } from './workspaceNative.mjs'
+import { listWorkspace, readFiles } from './workspaceTree.mjs'
 import { registerPtyHandlers, killAllPtySessions } from './ptyManager.mjs'
 import { registerWslDetectionHandlers } from './wslDetection.mjs'
 import { registerWslFileSystemHandlers, toUncPath } from './wslFileSystem.mjs'
@@ -103,6 +104,17 @@ function registerIpcHandlers() {
     if (typeof rootPath !== 'string' || !rootPath.trim()) throw new Error('Invalid root path')
     if (typeof relativePath !== 'string' || !relativePath.trim()) throw new Error('Invalid relative path')
     return readTextUnderRoot(rootPath, relativePath)
+  })
+
+  const rootOf = ({ root, distro } = {}) => {
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Invalid root path')
+    return distro ? toUncPath(distro, root) : root
+  }
+  ipcMain.handle('aether:list-workspace', (_event, request) => listWorkspace(rootOf(request)))
+  ipcMain.handle('aether:read-files', (_event, request) => {
+    const root = rootOf(request)
+    if (!Array.isArray(request.ids)) throw new Error('Invalid files')
+    return readFiles(root, request.ids)
   })
 
   ipcMain.handle('aether:change-entry', async (_event, request) => {

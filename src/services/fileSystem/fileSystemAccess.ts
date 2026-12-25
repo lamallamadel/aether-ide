@@ -59,19 +59,30 @@ export async function readFileContent(handle: FileSystemFileHandle): Promise<str
 }
 
 /** The text of a file, or why it cannot be edited (see electron/workspaceTree.mjs). */
-async function readForEditing(handle: FileSystemFileHandle): Promise<{ content: string; unavailable?: string }> {
+async function readForEditing(handle: FileSystemFileHandle, stampOnly = false): Promise<{ content: string; unavailable?: string; stamp?: string }> {
   try {
     const file = await handle.getFile()
-    if (file.size > MAX_FILE_BYTES) return { content: '', unavailable: 'This file is too large to edit here.' }
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    if (bytes.includes(0)) return { content: '', unavailable: 'This is a binary file.' }
-    try {
-      return { content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
-    } catch {
-      return { content: '', unavailable: 'This file is not in UTF-8.' }
-    }
+    const stamp = `${file.lastModified}:${file.size}`
+    return stampOnly ? { content: '', stamp } : { ...(await textOf(file)), stamp }
   } catch {
     return { content: '', unavailable: 'This file cannot be read.' }
+  }
+}
+
+/** The text on the disk now, or null if there is none. */
+export async function readTextNow(handle: FileSystemFileHandle): Promise<string | null> {
+  const { content, stamp } = await readForEditing(handle)
+  return stamp === undefined ? null : content
+}
+
+async function textOf(file: File): Promise<{ content: string; unavailable?: string }> {
+  if (file.size > MAX_FILE_BYTES) return { content: '', unavailable: 'This file is too large to edit here.' }
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.includes(0)) return { content: '', unavailable: 'This is a binary file.' }
+  try {
+    return { content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+  } catch {
+    return { content: '', unavailable: 'This file is not in UTF-8.' }
   }
 }
 
@@ -87,6 +98,8 @@ export interface ReadDirectoryOptions {
   excludedDirs?: Set<string>
   /** Path of `handle` in the open folder, when it is not that folder. */
   at?: string
+  /** Leaves out the text of the files. */
+  stampsOnly?: boolean
 }
 
 export interface ReadDirectoryResult {
@@ -136,6 +149,7 @@ export async function readDirectoryRecursive(
           id: folderPath,
           name,
           type: 'folder',
+          stamp: 'folder',
           isOpen: depth < 2,
           parentId: pathPrefix || 'root',
           children: subChildren,
@@ -155,7 +169,7 @@ export async function readDirectoryRecursive(
           type: 'file',
           language: getLanguageFromExtension(name),
           parentId: pathPrefix || 'root',
-          ...(await readForEditing(fileHandle)),
+          ...(await readForEditing(fileHandle, options?.stampsOnly)),
         })
       }
     }

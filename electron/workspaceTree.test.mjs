@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { LIMITS, readWorkspaceTree } from './workspaceTree.mjs'
+import { LIMITS, listWorkspace, readFiles, readWorkspaceTree } from './workspaceTree.mjs'
 
 let dir
 const put = (file, data) => {
@@ -45,4 +45,38 @@ it('keeps the files near the top when there are too many, and says so', async ()
   expect(files).not.toHaveProperty(['a/b/c/deep.aether'])
   expect((await read({ depth: 1 })).truncated).toBe(true)
   expect((await read({ totalBytes: 50 })).truncated).toBe(true)
+})
+
+const everything = (nodes) => nodes.flatMap((n) => [n, ...everything(n.children ?? [])])
+
+it('lists the same files and folders as it loads, with the same stamps', async () => {
+  const { files } = await readWorkspaceTree(dir, 'w')
+  const loaded = everything(files).filter((n) => n.id !== 'root').map((n) => [n.id, n.stamp])
+  const listing = await listWorkspace(dir)
+  expect(listing).toMatchObject({ truncated: false, unread: [] })
+  expect(listing.entries.sort()).toEqual(loaded.sort())
+  expect(Object.fromEntries(listing.entries)).toMatchObject({ a: 'folder', 'z.txt': expect.stringMatching(/^\d.*:/) })
+})
+
+it('says when a listing is cut, and fails when the open folder is gone', async () => {
+  expect(await listWorkspace(dir, { ...LIMITS, files: 2 })).toMatchObject({ truncated: true })
+  await expect(listWorkspace(path.join(dir, 'gone'))).rejects.toThrow()
+})
+
+it('names the folders it could not read, so that their files do not seem deleted', async () => {
+  if (process.getuid?.() === 0 || process.platform === 'win32') return
+  put('locked/in.txt', 'x')
+  chmodSync(path.join(dir, 'locked'), 0)
+  try {
+    expect((await listWorkspace(dir)).unread).toEqual(['locked'])
+  } finally {
+    chmodSync(path.join(dir, 'locked'), 0o700)
+    rmSync(path.join(dir, 'locked'), { recursive: true })
+  }
+})
+
+it('reads some files again, and leaves out what is gone or outside', async () => {
+  const nodes = await readFiles(dir, ['z.txt', 'a/b/c/deep.aether', 'gone.txt', '../x', 'photo.dat'])
+  expect(nodes.map((n) => n.id)).toEqual(['z.txt', 'a/b/c/deep.aether', 'photo.dat'])
+  expect(nodes[1]).toMatchObject({ name: 'deep.aether', type: 'file', parentId: 'a/b/c', language: 'aether', content: 'fn', stamp: expect.any(String) })
 })

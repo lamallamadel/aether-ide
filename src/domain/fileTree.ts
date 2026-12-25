@@ -14,13 +14,18 @@ export const isInside = (id: string, folder: string) => id === folder || id.star
 /** `id` after `from` became `to`. */
 export const movedId = (id: string, from: string, to: string) => (isInside(id, from) ? to + id.slice(from.length) : id)
 
+/** Adds `node` before the first of its type that comes after it in the alphabet. */
+export function insertSorted(children: FileNode[], node: FileNode) {
+  const at = children.findIndex((c) => c.type === node.type && c.name > node.name)
+  children.splice(at < 0 ? children.length : at, 0, node)
+}
+
 /** Adds `node` before the first entry of the same type that comes after it in the alphabet. */
 export function insertNode(nodes: FileNode[], folderId: string, node: FileNode): FileNode[] {
   return nodes.map((n) => {
     if (n.id === folderId && n.type === 'folder') {
       const children = [...(n.children ?? [])]
-      const at = children.findIndex((c) => c.type === node.type && c.name > node.name)
-      children.splice(at < 0 ? children.length : at, 0, node)
+      insertSorted(children, node)
       return { ...n, isOpen: true, children }
     }
     return n.children && (n.id === 'root' || isInside(folderId, n.id))
@@ -39,6 +44,8 @@ export function moveNode(node: FileNode, from: string, to: string, languageOf: (
     ...node,
     id,
     name,
+    // Not seen there yet.
+    stamp: undefined,
     parentId: id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : 'root',
     ...(node.type === 'file' && extensionOf(name) !== extensionOf(node.name) ? { language: languageOf(name) } : {}),
     ...(node.children ? { children: node.children.map((c) => moveNode(c, from, to, languageOf)) } : {}),

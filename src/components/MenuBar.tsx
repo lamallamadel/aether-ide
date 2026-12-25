@@ -165,7 +165,8 @@ export function MenuBar() {
             }
             if (hasFileHandle(activeFileId)) {
               const ok = await saveFileToDisk(activeFileId)
-              announce(ok ? `Saved ${activeFileId}` : 'Save failed')
+              // Otherwise the store said why.
+              if (ok) announce(`Saved ${activeFileId}`)
             } else {
               announce('No workspace handle for this file. Use Save As in workspace.')
             }

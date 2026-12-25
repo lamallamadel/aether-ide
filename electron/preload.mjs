@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
     ipcRenderer.invoke('aether:write-file-relative', rootPath, relativePath, content),
   readTextRelative: (rootPath, relativePath) =>
     ipcRenderer.invoke('aether:read-text-relative', rootPath, relativePath),
+  listWorkspace: (request) => ipcRenderer.invoke('aether:list-workspace', request),
+  readFiles: (request) => ipcRenderer.invoke('aether:read-files', request),
   changeEntry: (request) => ipcRenderer.invoke('aether:change-entry', request),
   importEntry: (request) => ipcRenderer.invoke('aether:import-entry', request),
   pathForFile: (file) => webUtils.getPathForFile(file),
