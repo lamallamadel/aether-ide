@@ -13,11 +13,13 @@ import { RunToolbar } from './run/RunToolbar'
 import { WorktreeInlineBar } from './WorktreeInlineBar'
 import { AiQuickFixBar } from './AiQuickFixBar'
 import { DiskVersionBar } from './DiskVersionBar'
+import { OutsideFileBar } from './OutsideFileBar'
 import { SettingsView } from './SettingsView'
 import { ExtensionDetailView } from './extensions/ExtensionDetailView'
 import { RunConfigEditor } from './run/RunConfigEditor'
 import { useFileSync } from '../hooks/useFileSync'
 import { useRunStore } from '../run/runStore'
+import { isFullPath } from '../lsp/client/lspConversion'
 
 const INITIAL_METRICS: EditorMetrics = { line: 1, column: 1, selectionLength: 0 }
 
@@ -30,8 +32,10 @@ function getTabLabel(fileId: string): string {
     const config = useRunStore.getState().configurations.find((c) => c.id === configId)
     return config?.name ?? 'Run Config'
   }
-  return fileId
+  return isFullPath(fileId) ? fileId.slice(fileId.lastIndexOf('/') + 1) : fileId
 }
+
+const getTabTitle = (fileId: string) => (isSpecialTab(fileId) ? undefined : fileId)
 
 function TabIcon({ fileId, isActive }: { fileId: string; isActive: boolean }) {
   if (fileId === SPECIAL_TAB_SETTINGS)
@@ -55,6 +59,7 @@ const TabSystem = memo(() => {
       {openFiles.map((fileId) => (
         <div
           key={fileId}
+          title={getTabTitle(fileId)}
           onClick={() => setActiveFile(fileId)}
           className={`
             group flex items-center px-3 min-w-[120px] max-w-[200px] text-xs cursor-pointer border-r border-white/5 select-none
@@ -265,6 +270,7 @@ export function EditorArea() {
 
       {activeFileId && !isSpecialView ? <EditorBreadcrumb filePath={activeFileId} /> : null}
       {activeFileId && !isSpecialView ? <DiskVersionBar fileId={activeFileId} /> : null}
+      {activeFileId && !isSpecialView ? <OutsideFileBar fileId={activeFileId} /> : null}
       {activeFileId && !isSpecialView ? <WorktreeInlineBar /> : null}
       {activeFileId && !isSpecialView ? <AiQuickFixBar /> : null}
       <div className="flex-1 relative overflow-hidden min-h-0 flex flex-col">

@@ -89,6 +89,20 @@ export function CommandPalette() {
         action: () => toggleAiPanel(),
       },
       {
+        id: 'cmd-back',
+        name: 'Go Back',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().goBack(),
+      },
+      {
+        id: 'cmd-forward',
+        name: 'Go Forward',
+        type: 'command' as const,
+        icon: <FileCode size={14} />,
+        action: () => useEditorStore.getState().goForward(),
+      },
+      {
         id: 'cmd-definition',
         name: 'Go to Definition',
         type: 'command' as const,

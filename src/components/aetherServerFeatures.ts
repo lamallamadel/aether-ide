@@ -33,7 +33,7 @@ export function goToDefinition(view: EditorView, fileId: string | null, offset =
       if (!definition) say('No definition found')
       else if (definition.fileId !== null && store.findNode(definition.fileId)?.type === 'file') {
         store.openFileAt(definition.fileId, definition.position)
-      } else say(`Defined outside the open folder: ${definition.path}:${definition.position.line + 1}`)
+      } else void store.openOutsideFile(definition.path, definition.position)
     },
     (err) => say(`Go to Definition failed: ${(err as Error).message}`)
   )
@@ -41,6 +41,10 @@ export function goToDefinition(view: EditorView, fileId: string | null, offset =
 }
 
 export function formatDocument(view: EditorView, fileId: string | null): boolean {
+  if (view.state.readOnly) {
+    say('This file is read-only')
+    return true
+  }
   if (!serverReady(fileId)) return true
   const { doc } = view.state
   aetherLanguageServer.formatting(fileId).then(

@@ -16,7 +16,7 @@ import { showMinimap } from '@replit/codemirror-minimap'
 import type { EditorMetrics } from './EditorPositionBar'
 import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
-import { flushPendingEdits, getEditorSession, keepEditorSession, registerPendingEdits, registerSessionKeeper } from '../state/editorSessions'
+import { flushPendingEdits, getEditorSession, keepEditorSession, noteCursor, registerPendingEdits, registerSessionKeeper } from '../state/editorSessions'
 import { aetherServerFeatures, formatDocument, goToDefinition } from './aetherServerFeatures'
 import { offsetAt, smallestChange } from './textChanges'
 import { useShallow } from 'zustand/react/shallow'
@@ -229,6 +229,7 @@ const minimapCompartment = new Compartment()
 const aiGutterDataCompartment = new Compartment()
 const fileIdFacetCompartment = new Compartment()
 const listenerCompartment = new Compartment()
+const readOnlyCompartment = new Compartment()
 
 /** Marks a change that comes from the store, which must not be sent back to it. */
 const fromStore = Annotation.define<boolean>()
@@ -242,6 +243,17 @@ const metricsOf = (state: EditorState): EditorMetrics => {
 /** CodeMirror only keeps `\n`; files with Windows line ends must keep theirs. */
 const textForDisk = (state: EditorState, crlf: boolean): string =>
   crlf ? state.doc.toString().replace(/\n/g, '\r\n') : state.doc.toString()
+
+const travel = (direction: 'goBack' | 'goForward') => () => {
+  useEditorStore.getState()[direction]()
+  return true
+}
+
+/** On a Mac, Alt with an arrow moves by words. */
+const historyOfPlaces = [
+  { key: 'Alt-ArrowLeft', mac: 'Ctrl--', run: travel('goBack') },
+  { key: 'Alt-ArrowRight', mac: 'Ctrl-Shift--', run: travel('goForward') },
+]
 
 const minimapExtension = (enabled: boolean) =>
   showMinimap.of(
@@ -261,7 +273,7 @@ function copyToClipboard(view: EditorView, remove: boolean): boolean {
   navigator.clipboard.writeText(text).then(
     () => {
       // Only what was copied may go, and only if it is still there.
-      if (remove && view.state.doc.eq(state.doc)) view.dispatch({ changes: range, userEvent: 'delete.cut' })
+      if (remove && !view.state.readOnly && view.state.doc.eq(state.doc)) view.dispatch({ changes: range, userEvent: 'delete.cut' })
     },
     (err) => console.warn('Copy failed', err)
   )
@@ -270,6 +282,7 @@ function copyToClipboard(view: EditorView, remove: boolean): boolean {
 
 function pasteFromClipboard(view: EditorView): boolean {
   if (!navigator.clipboard?.readText) return false
+  if (view.state.readOnly) return true
   navigator.clipboard.readText().then(
     (text) => view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.paste', scrollIntoView: true }),
     (err) => console.warn('Paste failed', err)
@@ -366,7 +379,11 @@ export function CodeEditor(props: {
   }, [])
 
   const listener = EditorView.updateListener.of((u) => {
-    if (u.selectionSet || u.docChanged) onEditorMetricsRef.current?.(metricsOf(u.state))
+    if (u.selectionSet || u.docChanged) {
+      const metrics = metricsOf(u.state)
+      onEditorMetricsRef.current?.(metrics)
+      if (shownFileRef.current !== null) noteCursor(shownFileRef.current, { line: metrics.line - 1, character: metrics.column - 1 })
+    }
     if (!u.docChanged || u.transactions.some((tr) => tr.annotation(fromStore))) return
     if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
     debounceRef.current = window.setTimeout(flush, CHANGE_DELAY_MS)
@@ -376,6 +393,7 @@ export function CodeEditor(props: {
   const configEffects = () => [
     listenerCompartment.reconfigure([listener, aetherServerFeatures(() => shownFileRef.current)]),
     languageCompartment.reconfigure([language]),
+    readOnlyCompartment.reconfigure(EditorState.readOnly.of(fileId !== null && fileId in useEditorStore.getState().outsideFiles)),
     themeCompartment.reconfigure(baseTheme),
     wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
     minimapCompartment.reconfigure(minimapExtension(minimap)),
@@ -395,7 +413,7 @@ export function CodeEditor(props: {
         bracketMatching(),
         history(),
         autocompletion(),
-        keymap.of([...completionKeymap, indentWithTab, ...foldKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        keymap.of([...historyOfPlaces, ...completionKeymap, indentWithTab, ...foldKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         search(),
         highlightSelectionMatches({ highlightWordAroundCursor: true }),
         aiGutter,
@@ -403,6 +421,7 @@ export function CodeEditor(props: {
         themeCompartment.of([]),
         wrapCompartment.of([]),
         languageCompartment.of([]),
+        readOnlyCompartment.of([]),
         syntaxHighlighting(aetherHighlightStyle),
         minimapCompartment.of([]),
         aiGutterDataCompartment.of([]),
