@@ -10,6 +10,7 @@ import { MissionControl } from './components/MissionControl'
 import { RemotePickerModal } from './components/RemotePickerModal'
 import { RemoteToast } from './components/RemoteToast'
 import { WslFolderModal } from './components/WslFolderModal'
+import { handleDebugKey } from './debug/debugActions'
 import { RunPanel } from './components/run/RunPanel'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
@@ -131,6 +132,7 @@ export default function App() {
       const inEditor = target instanceof Element && target.closest('.cm-editor') !== null
       const inTerminal = target instanceof Element && target.closest('.xterm') !== null
       const isSave = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !inTerminal
+      if ((!isEditable || inEditor || inTerminal) && handleDebugKey(e, inTerminal)) return e.preventDefault()
       if (isEditable && !inEditor && !isSave) return
 
       // The editor has its own keys for this, which differ on a Mac.

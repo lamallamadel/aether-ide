@@ -12,10 +12,13 @@ const runtimeVersions =
       }
     : { electron: 'unknown', chrome: 'unknown' }
 
-// Raw IPC bridge for the language server (see src/lsp/client/lspConnection.ts)
+// Raw IPC bridge for the language server (see src/lsp/client/lspConnection.ts) and the debugger
 const ALLOWED_IPC_CHANNELS = new Set([
   'aether:lsp-spawn', 'aether:lsp-send', 'aether:lsp-kill',
   'aether:lsp-message', 'aether:lsp-exit',
+  // gdb (see src/debug/debugStore.ts)
+  'aether:debug-open', 'aether:debug-send', 'aether:debug-close',
+  'aether:debug-line', 'aether:debug-end',
 ])
 contextBridge.exposeInMainWorld('__aetherIpc', {
   invoke: (channel, ...args) => {

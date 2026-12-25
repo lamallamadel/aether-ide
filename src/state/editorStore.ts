@@ -3,6 +3,7 @@ import type { FileNode } from '../domain/fileNode'
 import { applyDiskChanges, filesToRead } from '../domain/diskChanges'
 import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
 import { movedLine } from '../domain/movedLine'
+import { keepBreakpoints, movedBreakpoints, storedBreakpoints, toggled, type Breakpoints } from '../debug/breakpoints'
 import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
 import { keepDisplay, storedDisplay } from './displaySettings'
@@ -193,6 +194,9 @@ export interface EditorState {
   openFileAt: (fileId: string, position: { line: number; character: number }) => void
   /** Opens a file that is not in the open folder, for reading only. */
   openOutsideFile: (path: string, position: { line: number; character: number }) => Promise<void>
+  breakpoints: Breakpoints
+  /** `line` is counted from 1. */
+  toggleBreakpoint: (fileId: string, line: number) => void
   jumpsBack: Place[]
   jumpsForward: Place[]
   /** Files outside the open folder, by absolute path. */
@@ -585,6 +589,7 @@ const rekeyAll = (state: EditorState, newId: (id: string) => string | null) => {
     syntaxTrees: rekey(state.syntaxTrees, newId),
     symbolsByFile: rekey(state.symbolsByFile, newId),
     diagnosticsByFile: rekey(state.diagnosticsByFile, newId),
+    breakpoints: rekey(state.breakpoints, newId),
     worktreeChanges,
     openFiles: state.openFiles.flatMap((id) => newId(id) ?? []),
     jumpsBack: placesAfter(state.jumpsBack, newId),
@@ -754,6 +759,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   workspaceEpoch: 0,
   ...NOWHERE_ELSE,
   ...storedDisplay(),
+  breakpoints: {},
   lspMode: 'embedded',
   externalLspEndpoint: '',
   aetherServerPath: storedServerPath(),
@@ -833,6 +839,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({ outsideFiles: { ...state.outsideFiles, ...changed } }))
     get().announce(`Reloaded from the disk: ${ids.join(', ')}`, 4000)
     return ids
+  },
+  toggleBreakpoint: (fileId, line) => {
+    // The line that the user sees may be newer than the text of the store.
+    flushPendingEdits()
+    set((state) => ({ breakpoints: { ...state.breakpoints, [fileId]: toggled(state.breakpoints[fileId] ?? [], line) } }))
   },
   goBack: () => travel(get, set, 'jumpsBack', 'jumpsForward', 'No earlier place'),
   goForward: () => travel(get, set, 'jumpsForward', 'jumpsBack', 'No later place'),
@@ -1882,4 +1893,26 @@ useEditorStore.subscribe((now, before) => {
   }
   const next = { jumpsBack: follow(jumpsBack), jumpsForward: follow(jumpsForward) }
   if (next.jumpsBack !== jumpsBack || next.jumpsForward !== jumpsForward) useEditorStore.setState(next)
+})
+
+const folderKey = (state: EditorState) =>
+  `${remoteDistro(state) ?? ''}:${state.workspaceRootPath ?? state.workspaceHandle?.name ?? ''}`
+
+/** Breakpoints belong to a folder, and follow their line like the places above. */
+useEditorStore.subscribe((now, before) => {
+  if (now.workspaceEpoch !== before.workspaceEpoch) {
+    useEditorStore.setState({ breakpoints: storedBreakpoints(folderKey(now)) })
+    return
+  }
+  if (now.breakpoints !== before.breakpoints) keepBreakpoints(folderKey(now), now.breakpoints)
+  if (now.files === before.files) return
+  let changed: Breakpoints | null = null
+  for (const [fileId, list] of Object.entries(now.breakpoints)) {
+    const old = findNode(before.files, fileId)?.content
+    const text = findNode(now.files, fileId)?.content
+    if (old === undefined || text === undefined || old === text) continue
+    const moved = movedBreakpoints(list, (line) => movedLine(old, text, line - 1) + 1)
+    if (moved !== list) changed = { ...(changed ?? now.breakpoints), [fileId]: moved }
+  }
+  if (changed) useEditorStore.setState({ breakpoints: changed })
 })

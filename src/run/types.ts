@@ -79,6 +79,8 @@ export interface RunInstance {
   configName: string
   /** What was launched: a quick run has no saved configuration. */
   config?: RunConfiguration
+  /** Started under gdb. */
+  debug?: boolean
   state: RunInstanceState
   startedAt: string
   finishedAt?: string

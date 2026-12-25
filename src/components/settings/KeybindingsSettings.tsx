@@ -1,3 +1,5 @@
+import { DEBUG_COMMANDS, keyLabel } from '../../debug/debugActions'
+
 export function KeybindingsSettings() {
   return (
     <div className="space-y-4">
@@ -12,6 +14,9 @@ export function KeybindingsSettings() {
         <li>Alt+Left, Alt+Right (Mac: Ctrl+-, Ctrl+Shift+-) &mdash; Go Back, Go Forward</li>
         <li>Shift+Alt+F &mdash; Format Document</li>
         <li>Ctrl/Cmd+Shift+O &mdash; Go to Symbol</li>
+        {DEBUG_COMMANDS.map((c) => (
+          <li key={c.id}>{keyLabel(c)} &mdash; {c.label}</li>
+        ))}
         <li>Ctrl/Cmd+Shift+X &mdash; Extensions</li>
         <li>Ctrl/Cmd+` &mdash; Toggle Terminal</li>
       </ul>
