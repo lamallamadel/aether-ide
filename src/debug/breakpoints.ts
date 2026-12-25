@@ -4,13 +4,17 @@ export type Breakpoint = {
   id: number
   /** Counted from 1, as gdb does. */
   line: number
+  /** The program stops only if it holds; written as in Aether. */
+  condition?: string
 }
 export type Breakpoints = Record<string, Breakpoint[]>
 
 const STORAGE_KEY = 'aether-ide.breakpoints'
 let lastId = 0
 
-type Stored = Record<string, Record<string, number[]>>
+/** The line alone when there is no condition. */
+type StoredBreakpoint = number | { line: number; condition: string }
+type Stored = Record<string, Record<string, StoredBreakpoint[]>>
 
 function stored(): Stored {
   try {
@@ -25,8 +29,10 @@ export function storedBreakpoints(folder: string): Breakpoints {
   const found: Breakpoints = {}
   for (const [fileId, lines] of Object.entries(stored()[folder] ?? {})) {
     if (!Array.isArray(lines)) continue
-    const usable = lines.filter((line) => Number.isInteger(line) && line > 0)
-    if (usable.length > 0) found[fileId] = usable.map((line) => ({ id: ++lastId, line }))
+    const usable = lines
+      .map((kept) => (typeof kept === 'object' && kept ? { line: kept.line, condition: String(kept.condition) } : { line: kept as number }))
+      .filter(({ line }) => Number.isInteger(line) && line > 0)
+    if (usable.length > 0) found[fileId] = usable.map((b) => ({ id: ++lastId, ...b }))
   }
   return found
 }
@@ -34,7 +40,7 @@ export function storedBreakpoints(folder: string): Breakpoints {
 export function keepBreakpoints(folder: string, breakpoints: Breakpoints) {
   const all = stored()
   const files = Object.entries(breakpoints).filter(([, list]) => list.length > 0)
-  if (files.length > 0) all[folder] = Object.fromEntries(files.map(([id, list]) => [id, list.map((b) => b.line)]))
+  if (files.length > 0) all[folder] = Object.fromEntries(files.map(([id, list]) => [id, list.map(({ line, condition }) => (condition ? { line, condition } : line))]))
   else delete all[folder]
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
@@ -47,6 +53,14 @@ const ordered = (list: Breakpoint[]) => [...list].sort((a, b) => a.line - b.line
 
 export const toggled = (list: Breakpoint[], line: number): Breakpoint[] =>
   list.some((b) => b.line === line) ? list.filter((b) => b.line !== line) : ordered([...list, { id: ++lastId, line }])
+
+/** Sets the breakpoint too if there was none. It gets a new id: gdb has to take it again. */
+export function withCondition(list: Breakpoint[], line: number, condition: string): Breakpoint[] {
+  const wanted = condition.trim()
+  const old = list.find((b) => b.line === line)
+  if (old && (old.condition ?? '') === wanted) return list
+  return ordered([...list.filter((b) => b !== old), { id: ++lastId, line, ...(wanted ? { condition: wanted } : {}) }])
+}
 
 /** Moves each one with `lineAfter`; two that meet become one. */
 export function movedBreakpoints(list: Breakpoint[], lineAfter: (line: number) => number): Breakpoint[] {

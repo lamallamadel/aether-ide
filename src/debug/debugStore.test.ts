@@ -13,6 +13,7 @@ const editor = () => useEditorStore.getState()
 function fakeDesktop() {
   const listeners = new Map<string, (...args: unknown[]) => void>()
   const sent: string[] = []
+  let count = 0
   const calls: string[] = []
   let exit = (_: number) => {}
   let output = (_: string) => {}
@@ -28,15 +29,20 @@ function fakeDesktop() {
   vi.stubGlobal('__aetherIpc', {
     invoke: async (channel: string) => { calls.push(channel); return { root: '/real/w', folder: '/tmp/f' } },
     send: (channel: string, _id: string, line?: string) => (channel === 'aether:debug-send' ? sent.push(line!) : calls.push(channel)),
-    on: (channel: string, f: () => void) => { listeners.set(channel, f); return () => listeners.delete(channel) },
+    on: (channel: string, f: () => void) => { const key = `${channel}#${++count}`; listeners.set(key, f); return () => listeners.delete(key) },
   })
-  const say = (line: string) => listeners.get('aether:debug-line')?.({ debugId: debug().instanceId, line })
+  const say = (line: string, id = debug().instanceId) => listeners.forEach((f, key) => key.startsWith('aether:debug-line') && f({ debugId: id, line }))
   const answer = (to: string, text: string) => say(`${/^\d+/.exec(sent.filter((l) => l.includes(to)).at(-1)!)![0]}${text}`)
   const stopAt = (...frames: string[]) => {
     say('*stopped,reason="breakpoint-hit",thread-id="1"')
     answer('-stack-list-frames', `^done,stack=[${frames.join(',')}]`)
   }
-  return { sent, calls, say, answer, stopAt, exit: (code: number) => exit(code), output: (t: string) => output(t) }
+  const stopAtIn = (id: string, ...frames: string[]) => {
+    say('*stopped,reason="breakpoint-hit",thread-id="1"', id)
+    const token = /^\d+/.exec(sent.filter((l) => l.includes('-stack-list-frames')).at(-1)!)![0]
+    say(`${token}^done,stack=[${frames.join(',')}]`, id)
+  }
+  return { sent, calls, say, stopAtIn, answer, stopAt, exit: (code: number) => exit(code), output: (t: string) => output(t) }
 }
 const frame = (level: number, func: string, path: string, line: number) =>
   `frame={level="${level}",func="${func}",fullname="${path}",line="${line}"}`
@@ -50,7 +56,7 @@ beforeEach(() => {
   editor().toggleBreakpoint('a.aether', 2)
 })
 afterEach(() => {
-  closeDebugger(debug().instanceId ?? '')
+  while (debug().instanceId) closeDebugger(debug().instanceId!)
   vi.unstubAllGlobals()
 })
 
@@ -96,9 +102,33 @@ it('ends with the program', async () => {
   expect(desk.calls.at(-1)).toBe('aether:debug-close')
 })
 
-it('debugs one program at a time', async () => {
-  fakeDesktop()
+it('debugs several programs, and shows the one that stopped last', async () => {
+  const desk = fakeDesktop()
+  const first = (await debugActiveFile())!
+  desk.say('(gdb) ')
+  const second = (await debugActiveFile())!
+  expect(debug().instanceId).toBe(second)
+  desk.say('(gdb) ', first)
+  desk.stopAt(frame(0, 'f', '/real/w/a.aether', 2))
+  desk.stopAtIn(first, frame(0, 'g', '/real/w/b.aether', 1))
+  expect(debug()).toMatchObject({ instanceId: first, status: 'paused' })
+  expect(useRunStore.getState().bottomTabs.find((t) => t.id === useRunStore.getState().activeBottomTabId)?.instanceId).toBe(first)
+  debug().focus(second)
+  expect(debug().frames[0].name).toBe('f')
+  closeDebugger(second)
+  expect(debug()).toMatchObject({ instanceId: first, status: 'paused' })
+  closeDebugger(first)
+  expect(debug().instanceId).toBeNull()
+})
+
+it('gives the variables of the selected function', async () => {
+  const desk = fakeDesktop()
   await debugActiveFile()
-  expect(await debugActiveFile()).toBeNull()
-  expect(editor().announcement).toContain('already')
+  desk.say('(gdb) ')
+  desk.stopAt(frame(0, 'f', '/real/w/a.aether', 2), frame(1, 'main', '/real/w/a.aether', 4))
+  desk.answer('-aether-vars --thread 1 --frame 0', '^done,vars=[{name="n",type="i32",value="3"}]')
+  await vi.waitFor(() => expect(debug().variables).toEqual([{ name: 'n', type: 'i32', value: '3' }]))
+  debug().selectFrame(1)
+  desk.answer('-aether-vars --thread 1 --frame 1', '^error,msg="Undefined MI command: aether-vars"')
+  await vi.waitFor(() => expect(debug().variablesProblem).toContain('gdb 12'))
 })

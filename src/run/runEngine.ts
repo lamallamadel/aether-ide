@@ -8,7 +8,7 @@ import { DEFAULT_SDK, DEFAULT_WIND_PATH } from '../config/projectConfig'
 import { flushPendingEdits } from '../state/editorSessions'
 import { useRunStore } from './runStore'
 import { windProgramOf, windTargetOf } from './windTarget'
-import { closeDebugger, isDebugging, openDebugger } from '../debug/debugStore'
+import { closeDebugger, openDebugger } from '../debug/debugStore'
 import type { FileNode } from '../domain/fileNode'
 
 let _instanceCounter = 0
@@ -364,8 +364,7 @@ export async function restartInstance(instanceId: string): Promise<string> {
 async function mayDebug(config: RunConfiguration | undefined): Promise<boolean> {
   const { useEditorStore } = await import('../state/editorStore')
   const { announce } = useEditorStore.getState()
-  if (isDebugging()) announce('A program is already being debugged: stop it first', 4000)
-  else if (!config) announce('Open an Aether file, or select a run configuration, to debug it', 4000)
+  if (!config) announce('Open an Aether file, or select a run configuration, to debug it', 4000)
   else if (!canDebug(config)) announce('Only Aether programs can be debugged, and not a release build', 4000)
   else return true
   return false

@@ -90,6 +90,8 @@ function describe(instance: RunInstance): { label: string; color: string } {
 export function RunOutputPane({ instanceId }: Props) {
   const instance = useRunStore((s) => s.instances[instanceId])
   const removeInstance = useRunStore((s) => s.removeInstance)
+  // The keys act on the program that is shown.
+  useEffect(() => useDebugStore.getState().focus(instanceId), [instanceId])
   const isDebugged = useDebugStore((s) => s.instanceId === instanceId)
   const isPaused = useDebugStore((s) => s.instanceId === instanceId && s.status === 'paused')
 

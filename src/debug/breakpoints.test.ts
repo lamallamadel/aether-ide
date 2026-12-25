@@ -45,3 +45,26 @@ it('comes back with its folder, and not in another one', () => {
   openFolder('/w')
   expect(lines()).toEqual([2])
 })
+
+it('keeps the condition of a breakpoint, also when its line moves', () => {
+  store().toggleBreakpoint('a.aether', 2)
+  const { id } = store().breakpoints['a.aether'][0]
+  store().setBreakpointCondition('a.aether', 2, ' n == 3 ')
+  // gdb takes a new condition as a new breakpoint.
+  expect(store().breakpoints['a.aether']).toEqual([{ id: expect.any(Number), line: 2, condition: 'n == 3' }])
+  expect(store().breakpoints['a.aether'][0].id).not.toBe(id)
+  store().setFileContent('a.aether', 'zero\none\ntwo\nthree\n')
+  openFolder('/other')
+  openFolder('/w')
+  expect(store().breakpoints['a.aether']).toMatchObject([{ line: 3, condition: 'n == 3' }])
+  store().setBreakpointCondition('a.aether', 3, '')
+  expect(store().breakpoints['a.aether'][0].condition).toBeUndefined()
+  store().setBreakpointCondition('a.aether', 1, 'n > 1')
+  expect(lines()).toEqual([1, 3])
+})
+
+it('reads the breakpoints kept by the version before conditions', () => {
+  window.localStorage.setItem('aether-ide.breakpoints', JSON.stringify({ ':/old': { 'a.aether': [2, 'x', 3] } }))
+  openFolder('/old')
+  expect(lines()).toEqual([2, 3])
+})

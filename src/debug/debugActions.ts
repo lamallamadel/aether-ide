@@ -37,11 +37,18 @@ function toggleBreakpointHere() {
   else announce('Breakpoints are for Aether files')
 }
 
+function editConditionHere() {
+  const { activeFileId } = useEditorStore.getState()
+  if (activeFileId?.endsWith('.aether')) useDebugStore.setState({ asking: { fileId: activeFileId, line: cursorIn(activeFileId).line + 1 } })
+  else announce('Breakpoints are for Aether files')
+}
+
 export const DEBUG_COMMANDS = [
   { id: 'debug-start', label: 'Debug / Continue', key: 'F5', shift: false, run: startOrContinue },
   { id: 'debug-stop', label: 'Stop Debugging', key: 'F5', shift: true, run: stop },
   { id: 'debug-pause', label: 'Pause', key: 'F6', shift: false, run: pause },
   { id: 'debug-breakpoint', label: 'Toggle Breakpoint', key: 'F9', shift: false, run: toggleBreakpointHere },
+  { id: 'debug-condition', label: 'Breakpoint Condition…', key: 'F9', shift: true, run: editConditionHere },
   { id: 'debug-next', label: 'Step Over', key: 'F10', shift: false, run: whenPaused('next') },
   { id: 'debug-into', label: 'Step Into', key: 'F11', shift: false, run: whenPaused('stepInto') },
   { id: 'debug-out', label: 'Step Out', key: 'F11', shift: true, run: whenPaused('finish') },

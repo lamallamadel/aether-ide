@@ -1,22 +1,29 @@
 /** Drives gdb for one run of a program. Knows nothing of the editor: paths are those of the disk. */
+import { gdbCondition } from './condition'
 import { miQuote, parseMi, type MiRecord, type MiResults, type MiValue } from './gdbMi'
+import { DEFINE_VARIABLES, type Variable } from './gdbVariables'
 
-export type DebugFrame = { name: string; path: string | null; line: number | null }
+/** `level`: its number for gdb, which also counts the functions that are not shown. */
+export type DebugFrame = { name: string; path: string | null; line: number | null; level: number }
+/** Something that runs beside the rest: a branch, an async call or the main program. */
+export type DebugTask = { thread: string; frames: DebugFrame[] }
 export type DebugView = {
   status: 'starting' | 'running' | 'paused' | 'ended'
   /** The callers of the place where the program stopped, nearest first; only those written in Aether. */
   frames: DebugFrame[]
+  /** The task that stopped. */
+  thread?: string
   /** Why it stopped, when it is not a step or a breakpoint. */
   message?: string
 }
-export type SourceLine = { id: number; path: string; line: number }
+export type SourceLine = { id: number; path: string; line: number; condition?: string }
 
 type Move = 'next' | 'step' | 'finish'
-type Frame = DebugFrame & { level: number }
 
 /** Steps through code without lines, as between two nodes, before letting the program run. */
 const MAX_BLIND_STEPS = 40
 const MAX_FRAMES = 200
+const MAX_TASKS = 50
 
 const SETUP = [
   '-gdb-set mi-async on',
@@ -27,13 +34,14 @@ const SETUP = [
   `-interpreter-exec console ${miQuote('skip -gfi *.c')}`,
   `-interpreter-exec console ${miQuote('skip -gfi *.h')}`,
   `-interpreter-exec console ${miQuote('handle SIGPIPE nostop noprint pass')}`,
+  `-interpreter-exec console ${miQuote(DEFINE_VARIABLES)}`,
 ]
 
 const text = (value: MiValue | undefined) => (typeof value === 'string' ? value : undefined)
 const part = (value: MiValue | undefined): MiResults =>
   value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 
-const frameOf = (value: MiValue): Frame => {
+const frameOf = (value: MiValue): DebugFrame => {
   const frame = part(value)
   const line = Number(text(frame.line))
   return {
@@ -43,18 +51,31 @@ const frameOf = (value: MiValue): Frame => {
     line: Number.isFinite(line) ? line : null,
   }
 }
-const isAether = (frame: Frame) => frame.path?.endsWith('.aether') === true && frame.line !== null
+const framesOf = (answer: MiRecord) => (Array.isArray(answer.results.stack) ? answer.results.stack.map(frameOf) : [])
+const variableOf = (value: MiValue): Variable => {
+  const v = part(value)
+  const children = Array.isArray(v.children) ? v.children.map(variableOf) : undefined
+  return { name: text(v.name) ?? '?', type: text(v.type) ?? '', value: text(v.value) ?? '', ...(children ? { children } : {}) }
+}
+/** Not what the compiler adds around a function: `__run.work` starts the call of an async one. */
+const isAether = (frame: DebugFrame) =>
+  frame.path?.endsWith('.aether') === true && frame.line !== null && !/^__\w+\./.test(frame.name)
 
 export class GdbSession {
   private readonly send: (line: string) => void
   private readonly onChange: (view: DebugView) => void
+  private readonly onTasks: (others: DebugTask[]) => void
+  private readonly onRefused: (id: number, reason: string) => void
   private readonly atStart: SourceLine[]
   private token = 0
   private readonly waiting = new Map<number, (answer: MiRecord) => void>()
   /** The numbers gdb gave, by the id of the breakpoint; null while it has not answered. */
   private readonly numbers = new Map<number, string | null>()
   private view: DebugView = { status: 'starting', frames: [] }
-  private frames: Frame[] = []
+  /** All the functions of each task, those of the runtime too. */
+  private readonly stacks = new Map<string, DebugFrame[]>()
+  /** Counts the stops: an answer about an earlier one is of no use. */
+  private stops = 0
   private thread = '1'
   private blindSteps = 0
   /** The step that was asked, while the program first leaves the runtime. */
@@ -64,9 +85,21 @@ export class GdbSession {
   private inserting = 0
   private afterInserting: (() => void) | null = null
 
-  constructor(io: { send: (line: string) => void; onChange: (view: DebugView) => void }, breakpoints: SourceLine[]) {
+  constructor(
+    io: {
+      send: (line: string) => void
+      onChange: (view: DebugView) => void
+      /** The tasks beside the one that stopped, a little after each stop. */
+      onTasks?: (others: DebugTask[]) => void
+      /** The condition of a breakpoint means nothing to gdb: it stops there every time. */
+      onRefused?: (id: number, reason: string) => void
+    },
+    breakpoints: SourceLine[]
+  ) {
     this.send = io.send
     this.onChange = io.onChange
+    this.onTasks = io.onTasks ?? (() => {})
+    this.onRefused = io.onRefused ?? (() => {})
     this.atStart = breakpoints
   }
 
@@ -105,13 +138,23 @@ export class GdbSession {
     })
   }
 
-  private insert({ id, path, line }: SourceLine) {
+  private insert({ id, path, line, condition }: SourceLine) {
+    let when = ''
+    try {
+      if (condition) when = `-c ${miQuote(gdbCondition(condition))} `
+    } catch (err) {
+      this.onRefused(id, (err as Error).message)
+    }
     this.numbers.set(id, null)
     this.inserting++
     // -f: a line that gdb does not know is no reason to refuse.
-    this.command(`-break-insert -f --source ${miQuote(path)} --line ${line}`, (answer) => {
+    this.command(`-break-insert -f ${when}--source ${miQuote(path)} --line ${line}`, (answer) => {
       const number = text(part(answer.results.bkpt).number)
-      if (!number) this.numbers.delete(id)
+      if (!number && when && this.numbers.has(id)) {
+        this.onRefused(id, text(answer.results.msg) ?? '')
+        this.insert({ id, path, line })
+      }
+      else if (!number) this.numbers.delete(id)
       else if (this.numbers.has(id)) this.numbers.set(id, number)
       else this.command(`-break-delete ${number}`)
       if (--this.inserting > 0) return
@@ -150,9 +193,10 @@ export class GdbSession {
     const stepping = reason === 'end-stepping-range' || reason === 'function-finished'
     const signal = reason === 'signal-received' ? text(results['signal-name']) : undefined
     this.command(`-stack-list-frames 0 ${MAX_FRAMES}`, (answer) => {
-      const stack = answer.results.stack
-      this.frames = Array.isArray(stack) ? stack.map(frameOf) : []
-      const top = this.frames[0]
+      const frames = framesOf(answer)
+      this.stacks.clear()
+      this.stacks.set(this.thread, frames)
+      const top = frames[0]
       if (stepping && top && !isAether(top)) return this.leaveBlindCode(top)
       const then = this.stepAfter
       this.stepAfter = null
@@ -160,26 +204,66 @@ export class GdbSession {
       this.blindSteps = 0
       this.show({
         status: 'paused',
-        frames: this.frames.filter(isAether).map(({ name, path, line }) => ({ name, path, line })),
+        frames: frames.filter(isAether),
+        thread: this.thread,
         // Its own pause arrives as SIGINT.
         ...(signal && signal !== 'SIGINT' && signal !== '0' ? { message: `${signal}: ${text(results['signal-meaning']) ?? ''}` } : {}),
       })
+      this.findOtherTasks()
     })
   }
 
+  private findOtherTasks() {
+    const stop = ++this.stops
+    const isNow = () => stop === this.stops && this.view.status === 'paused'
+    this.command('-thread-info', (answer) => {
+      if (!isNow() || !Array.isArray(answer.results.threads)) return
+      const others = answer.results.threads
+        .map((t) => text(part(t).id) ?? '')
+        .filter((id) => id && id !== this.view.thread)
+        .slice(0, MAX_TASKS)
+      let waiting = others.length
+      for (const thread of others)
+        this.command(`-stack-list-frames --thread ${thread} 0 ${MAX_FRAMES}`, (found) => {
+          if (!isNow()) return
+          this.stacks.set(thread, framesOf(found))
+          if (--waiting > 0) return
+          const tasks = others.map((id) => ({ thread: id, frames: (this.stacks.get(id) ?? []).filter(isAether) }))
+          this.onTasks(tasks.filter((t) => t.frames.length > 0))
+        })
+    })
+  }
+
+  /** The next steps are those of this task. */
+  selectThread(thread: string) {
+    if (this.view.status === 'paused') this.thread = thread
+  }
+
+  /** What a function of a paused program holds. */
+  variables(thread: string, level: number): Promise<Variable[]> {
+    return new Promise((resolve, reject) =>
+      this.command(`-aether-vars --thread ${thread} --frame ${level}`, (answer) => {
+        const vars = answer.results.vars
+        if (answer.name === 'error') reject(new Error(text(answer.results.msg) ?? ''))
+        else resolve(Array.isArray(vars) ? vars.map(variableOf) : [])
+      })
+    )
+  }
+
   /** A step ended where there is nothing to show. */
-  private leaveBlindCode(top: Frame) {
+  private leaveBlindCode(top: DebugFrame) {
     if (this.finishTowardsAether()) return
-    // After `main`, only the end of the program is left.
-    const over = top.name === 'main' || top.name.startsWith('__libc') || ++this.blindSteps > MAX_BLIND_STEPS
-    this.run(over ? '-exec-continue' : '-exec-step')
+    // After `main`, or the function of a task, only the end of the thread is left.
+    const over = this.thread !== '1' || top.name === 'main' || top.name.startsWith('__libc') || ++this.blindSteps > MAX_BLIND_STEPS
+    this.run(over ? '-exec-continue' : `-exec-step --thread ${this.thread}`)
   }
 
   /** Runs until the nearest caller written in Aether goes on. */
   private finishTowardsAether(): boolean {
-    const caller = this.frames.findIndex(isAether)
+    const frames = this.stacks.get(this.thread) ?? []
+    const caller = frames.findIndex(isAether)
     if (caller < 1) return false
-    this.run(`-exec-finish --thread ${this.thread} --frame ${this.frames[caller].level - 1}`)
+    this.run(`-exec-finish --thread ${this.thread} --frame ${frames[caller].level - 1}`)
     return true
   }
 
@@ -199,7 +283,8 @@ export class GdbSession {
     this.blindSteps = 0
     this.show({ status: 'running', frames: [] })
     this.stepAfter = null
-    if (command !== '-exec-continue' && this.frames[0] && !isAether(this.frames[0]) && this.finishTowardsAether()) {
+    const top = this.stacks.get(this.thread)?.[0]
+    if (command !== '-exec-continue' && top && !isAether(top) && this.finishTowardsAether()) {
       this.stepAfter = command
       return
     }
@@ -207,7 +292,7 @@ export class GdbSession {
   }
 
   private step(how: Move) {
-    this.move(`-exec-${how}`)
+    this.move(`-exec-${how} --thread ${this.thread}`)
   }
   next() { this.step('next') }
   stepInto() { this.step('step') }

@@ -19,6 +19,7 @@ import type { EditorCommand } from '../state/editorStore'
 import { useEditorStore } from '../state/editorStore'
 import { flushPendingEdits, getEditorSession, keepEditorSession, noteCursor, registerPendingEdits, registerSessionKeeper } from '../state/editorSessions'
 import { aetherServerFeatures, formatDocument, goToDefinition } from './aetherServerFeatures'
+import { BreakpointCondition } from './BreakpointCondition'
 import { breakpointGutter } from './breakpointGutter'
 import { useDebugStore } from '../debug/debugStore'
 import { offsetAt, smallestChange } from './textChanges'
@@ -340,7 +341,12 @@ export function CodeEditor(props: {
   const debugMarks = useMemo(
     () =>
       fileId?.endsWith('.aether')
-        ? breakpointGutter(breakpoints.map((b) => b.line), stoppedAt, (line) => useEditorStore.getState().toggleBreakpoint(fileId, line))
+        ? breakpointGutter(
+            breakpoints,
+            stoppedAt,
+            (line) => useEditorStore.getState().toggleBreakpoint(fileId, line),
+            (line) => useDebugStore.setState({ asking: { fileId, line } })
+          )
         : [],
     [fileId, breakpoints, stoppedAt]
   )
@@ -592,5 +598,10 @@ export function CodeEditor(props: {
     return () => window.removeEventListener('aether-goto-symbol', onGotoSymbol as EventListener)
   }, [fileId])
 
-  return <div ref={hostRef} data-testid="code-editor" className="h-full w-full overflow-hidden" />
+  return (
+    <div className="h-full w-full flex flex-col overflow-hidden">
+      <BreakpointCondition fileId={fileId} />
+      <div ref={hostRef} data-testid="code-editor" className="flex-1 min-h-0 w-full overflow-hidden" />
+    </div>
+  )
 }

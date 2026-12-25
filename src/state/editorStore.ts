@@ -3,7 +3,7 @@ import type { FileNode } from '../domain/fileNode'
 import { applyDiskChanges, filesToRead } from '../domain/diskChanges'
 import { allNodes, copyName, countFiles, insertNode, isInside, moveNode, movedId, nameProblem, outermost } from '../domain/fileTree'
 import { movedLine } from '../domain/movedLine'
-import { keepBreakpoints, movedBreakpoints, storedBreakpoints, toggled, type Breakpoints } from '../debug/breakpoints'
+import { keepBreakpoints, movedBreakpoints, storedBreakpoints, toggled, withCondition, type Breakpoints } from '../debug/breakpoints'
 import { updatesAfterCopy, updatesAfterMove, type Move } from '../domain/references'
 import { importEntry, type readDrop } from '../services/fileSystem/droppedEntries'
 import { keepDisplay, storedDisplay } from './displaySettings'
@@ -197,6 +197,8 @@ export interface EditorState {
   breakpoints: Breakpoints
   /** `line` is counted from 1. */
   toggleBreakpoint: (fileId: string, line: number) => void
+  /** An empty condition: it stops every time. */
+  setBreakpointCondition: (fileId: string, line: number, condition: string) => void
   jumpsBack: Place[]
   jumpsForward: Place[]
   /** Files outside the open folder, by absolute path. */
@@ -844,6 +846,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // The line that the user sees may be newer than the text of the store.
     flushPendingEdits()
     set((state) => ({ breakpoints: { ...state.breakpoints, [fileId]: toggled(state.breakpoints[fileId] ?? [], line) } }))
+  },
+  setBreakpointCondition: (fileId, line, condition) => {
+    flushPendingEdits()
+    set((state) => ({ breakpoints: { ...state.breakpoints, [fileId]: withCondition(state.breakpoints[fileId] ?? [], line, condition) } }))
   },
   goBack: () => travel(get, set, 'jumpsBack', 'jumpsForward', 'No earlier place'),
   goForward: () => travel(get, set, 'jumpsForward', 'jumpsBack', 'No later place'),
